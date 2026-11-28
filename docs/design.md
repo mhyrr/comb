@@ -275,6 +275,13 @@ version, a guard that fails), a one-shot
 `claude -p --model haiku --allowedTools SendMessage` sends the text by name
 instead, in about 5 seconds, and comb flags that send: a model retyped it,
 and it can change words. Replace both if Claude Code ships a native send.
+The relay is still the fallback, and its model does not always type the
+text exactly: on 2026-11-28 it turned curly quotes into straight ones
+(TK-013). So the page never expects the transcript to hold the bytes it
+sent. A sent message matches its turn with typography folded, or by the
+screenshot files it names (`src/page/ui/outbox.ts`). A message that arrives
+mid-turn is in the transcript only as a `queued_command` attachment, which
+the page reads too.
 
 So the page can answer from the start: approve / reject / redirect with a
 reason on a queue item, and a short message to any agent.

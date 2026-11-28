@@ -1,21 +1,58 @@
 /**
  * A small, safe Markdown renderer for agent prose: headings, lists, code,
- * quotes, tables, emphasis, links. Everything is escaped first; only http(s)
- * links survive.
+ * quotes, tables, emphasis, links (Markdown and bare URLs). Everything is
+ * escaped first; only http(s) links survive.
  */
 export function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+const link = (url: string, label: string) => `<a href="${url}" target="_blank" rel="noreferrer">${label}</a>`;
+
+const emphasis = (s: string) => s
+  .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+  .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, "$1<em>$2</em>")
+  .replace(/(^|[^_\w])_([^_\s][^_]*?)_(?!\w)/g, "$1<em>$2</em>");
+
+/** A bare URL in escaped text. It stops at space, `**`, a set-aside span, and an escaped `<`, `>` or `"`. */
+const BARE_URL = /(?<![A-Za-z0-9])https?:\/\/(?:(?!&(?:lt|gt|quot);|\*\*)[^\s\u0000])+/g;
+
+const count = (s: string, c: string) => s.split(c).length - 1;
+
+/** Where a bare URL ends: sentence punctuation after it is prose. A ")" stays when the URL opened it. */
+function urlEnd(url: string, before: string): number {
+  let end = url.length;
+  while (end > 0) {
+    const c = url[end - 1]!;
+    const head = url.slice(0, end);
+    if (".,:!?'*]}".includes(c) || (c === "_" && before === "_") || (c === ";" && !head.endsWith("&amp;"))) end--;
+    else if (c === ")" && count(head, ")") > count(head, "(")) end--;
+    else break;
+  }
+  return end;
+}
+
 function inline(s: string): string {
-  const codes: string[] = [];
-  let out = esc(s).replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
-  out = out
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, "$1<em>$2</em>")
-    .replace(/(^|[^_\w])_([^_\s][^_]*?)_(?!\w)/g, "$1<em>$2</em>")
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
-  return out.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
+  // Code spans and links are set aside, so that emphasis never edits a URL and no URL is linked twice.
+  const held: string[] = [];
+  const hold = (html: string) => `\u0000${held.push(html) - 1}\u0000`;
+  const out = emphasis(
+    esc(s.replace(/\u0000/g, ""))
+      .replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`))
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, label, url) => hold(link(url, emphasis(label))))
+      .replace(BARE_URL, (raw: string, at: number, all: string) => {
+        const url = raw.slice(0, urlEnd(raw, all[at - 1] ?? ""));
+        return /^https?:\/\/$/.test(url) ? raw : hold(link(url, url)) + raw.slice(url.length);
+      }),
+  );
+  // A link's label can hold a code span, so put back inside what is put back.
+  const restore = (t: string): string => t.replace(/\u0000(\d+)\u0000/g, (_, i) => restore(held[Number(i)]!));
+  return restore(out);
+}
+
+/** `md()` output without its links, for a place that is itself a link: the browser cannot nest them. */
+export function unlink(html: string): string {
+  return html.replace(/<a [^>]*>|<\/a>/g, "");
 }
 
 export function md(src: string): string {
