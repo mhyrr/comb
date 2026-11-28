@@ -7,7 +7,7 @@ import type { Ticket } from "../../hive";
 import type { QueueItem } from "../../queue";
 import type { FeedEvent } from "../../transcript";
 import type { Activity, AgentNode, Now, SessionNode, Snapshot } from "../state";
-import { esc, md as markdown } from "./md";
+import { esc, md as markdown, unlink } from "./md";
 import { admit, holdingPlace, patchList, setHtml } from "./patch";
 import { cardLead, isTyping, keyIntent, splitQueue, stepCard } from "./cards";
 import { treeOrder } from "./tree";
@@ -1005,7 +1005,7 @@ function notesHtml(nodes: (AgentNode | SessionNode)[]): string {
     .slice(0, 5);
   if (!notes.length) return "";
   return `<h2>Latest from your sessions</h2>${notes.map((n) =>
-    `<a class="note-card" href="${hrefFor(n)}"><div class="nc-head"><b>${esc(n.name)}</b>${agoTag(n.note!.at, true)}</div><div class="prose nc-body">${md(n.note!.text)}</div></a>`).join("")}`;
+    `<a class="note-card" href="${hrefFor(n)}"><div class="nc-head"><b>${esc(n.name)}</b>${agoTag(n.note!.at, true)}</div><div class="prose nc-body">${unlink(md(n.note!.text))}</div></a>`).join("")}`;
 }
 
 async function fillTickets() {
