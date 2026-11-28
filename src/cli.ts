@@ -5,7 +5,7 @@
  */
 import { readFile } from "node:fs/promises";
 
-import { formatAgentList, listAgents, sendToAgent, startAgent } from "./agents";
+import { formatAgentList, listAgents, retypedNote, sendToAgent, startAgent } from "./agents";
 import { UsageError } from "./errors";
 import { combInit, runInitSteps } from "./init";
 import { detectHive, HIVE_URL, HiveClient, listHiveProjects } from "./hive";
@@ -98,10 +98,11 @@ async function main(args: string[]): Promise<void> {
   if (cmd === "send") {
     const [name, ...words] = rest;
     if (!name || words.length === 0) throw new UsageError(usage);
-    const { woke, forwardedTo, reason } = await sendToAgent({ name, message: words.join(" ") });
+    const { woke, forwardedTo, reason, retyped } = await sendToAgent({ name, message: words.join(" ") });
     console.log(forwardedTo
       ? `Could not wake ${name} (${reason}). The message is in its log.md, and went to ${forwardedTo}.`
-      : woke ? `${name} was asleep and is waking with the message.` : `Delivered to ${name}.`);
+      : woke ? `${name} was asleep and is waking with the message.`
+        : retyped ? `Delivered to ${name}. ${retypedNote(retyped)}` : `Delivered to ${name}.`);
     return;
   }
   if (cmd === "nightly") {

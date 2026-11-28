@@ -8,6 +8,7 @@ import { agentDir, agentPreamble, listAgents, readAgentSession, sendToAgent, sta
 import { buildStartArgv, childEnv, parseBackgrounded, type LiveSession, type Run } from "../claude";
 import { projectForDir, type HiveSetup } from "../hive";
 import { incoming } from "../transcript";
+import { fakeInbox, LONG_MESSAGE } from "./fake-inbox";
 
 /**
  * A stand-in for the claude CLI. `--bg` "starts" a session and adds it to the
@@ -372,6 +373,58 @@ describe("comb agents", () => {
     expect(relay.stdin).toContain("what's waiting on me?");
     expect(relay.env.ANTHROPIC_API_KEY).toBeUndefined();
     expect(claude.calls.filter((c) => c.argv[1] === "--bg")).toHaveLength(1);
+  });
+
+  test("a live agent with an inbox gets Greg's exact words, with no model in the path (TK-014)", async () => {
+    const claude = fakeClaude();
+    const base = { home, claudeBin: "claude", run: claude.run, wait: noWait };
+    await startAgent({ name: "maya", charter: "c", cwd: repo, ...base });
+    const inbox = await fakeInbox({ sessionId: claude.sessions[0]!.sessionId });
+    try {
+      claude.sessions[0] = { ...claude.sessions[0]!, kind: "background", state: "working", status: "busy", pid: inbox.pid };
+      const res = await sendToAgent({ name: "maya", message: LONG_MESSAGE, fromPage: true, inbox: inbox.deps, ...base });
+      expect(res.woke).toBe(false);
+      expect(res.retyped).toBeUndefined();
+      expect(claude.calls.filter((c) => c.argv[1] === "-p")).toHaveLength(0);
+      const [frame] = await inbox.received(1);
+      const content: string = JSON.parse(frame!.split("\n")[1]!).message.content;
+      const body = content.split("\n").slice(1, -1).join("\n");
+      // The page reads it back as Greg's own words, byte for byte.
+      expect(incoming(body, "comb")).toEqual({ from: "greg", text: LONG_MESSAGE });
+      expect(body.endsWith(`\n\n${LONG_MESSAGE}`)).toBe(true);
+      const log = await readFile(join(agentDir("maya", home), "log.md"), "utf-8");
+      expect(log).toMatch(/message from greg \(page\) delivered\n/);
+      expect(log).not.toContain("relay");
+    } finally {
+      await inbox.close();
+    }
+  });
+
+  test("when the inbox refuses, the relay delivers it and the send is flagged as maybe retyped", async () => {
+    const claude = fakeClaude();
+    const base = { home, claudeBin: "claude", run: claude.run, wait: noWait };
+    await startAgent({ name: "maya", charter: "c", cwd: repo, ...base });
+    const inbox = await fakeInbox({ sessionId: claude.sessions[0]!.sessionId, version: "2.1.999" });
+    try {
+      claude.sessions[0] = { ...claude.sessions[0]!, kind: "background", state: "working", status: "idle", pid: inbox.pid };
+      const res = await sendToAgent({ name: "maya", message: "take TK-14", from: "hive-e8", inbox: inbox.deps, ...base });
+      expect(res.retyped).toBe("Claude Code 2.1.999 is not a version comb has tested");
+      expect(inbox.frames).toEqual([]);
+      expect(claude.calls.filter((c) => c.argv[1] === "-p")).toHaveLength(1);
+      expect(await readFile(join(agentDir("maya", home), "log.md"), "utf-8"))
+        .toContain("message from hive-e8 delivered by the Haiku relay, may have been retyped (Claude Code 2.1.999 is not a version comb has tested)");
+    } finally {
+      await inbox.close();
+    }
+  });
+
+  test("a live session with no pid goes by the relay, flagged", async () => {
+    const claude = fakeClaude();
+    const base = { home, claudeBin: "claude", run: claude.run, wait: noWait };
+    await startAgent({ name: "maya", charter: "c", cwd: repo, ...base });
+    claude.sessions[0] = { ...claude.sessions[0]!, kind: "background", state: "blocked", status: "idle" };
+    const res = await sendToAgent({ name: "maya", message: "hi", from: "hive-e8", ...base });
+    expect(res.retyped).toBe("the session has no pid");
   });
 
   test("a message from the page is signed as Greg's and asks for no agent_send reply", async () => {

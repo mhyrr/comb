@@ -15,6 +15,7 @@ import IDENTITY_TEMPLATE from "../templates/identity.md" with { type: "text" };
 import { human, readCombConfig, renderTemplate, type CombConfig, type Human } from "./config";
 import { UsageError } from "./errors";
 import { detectHive, hiveIdentity, projectForDir, type HiveSetup } from "./hive";
+import type { InboxDeps } from "./inbox";
 import { pageSignature } from "./transcript";
 import { ensureCombScaffold, resolveCombHome } from "./paths";
 import {
@@ -23,8 +24,8 @@ import {
   isEnded,
   stopSession,
   listLiveSessions,
+  deliverMessage,
   NotTrustedError,
-  relayMessage,
   runProcess,
   startBackground,
   type LiveSession,
@@ -501,12 +502,15 @@ export type SendOpts = {
   claudeBin?: string;
   run?: Run;
   wait?: (ms: number) => Promise<void>;
+  /** How to reach a live session's inbox socket (tests point it at a fake). */
+  inbox?: InboxDeps;
 };
 
 /**
  * Delivers a message to an agent whatever its session is doing. A live
- * session gets it through the relay; an ended one is resumed with the
- * message as its prompt, so it wakes with its history and the message.
+ * session gets it in its inbox, byte for byte, or through the Haiku relay
+ * when the inbox refuses (TK-014); an ended one is resumed with the message
+ * as its prompt, so it wakes with its history and the message.
  */
 export type SendResult = {
   woke: boolean;
@@ -515,7 +519,17 @@ export type SendResult = {
   forwardedTo?: string;
   /** Why the agent could not be woken. Set with `forwardedTo`. */
   reason?: string;
+  /**
+   * The Haiku relay delivered it, so the text may have been retyped. Holds
+   * why the inbox was not used. Unset, the session got the exact text.
+   */
+  retyped?: string;
 };
+
+/** The line under a send that the relay delivered. */
+export function retypedNote(why: string): string {
+  return `The Haiku relay delivered it, so the text may have been retyped (the inbox was not used: ${why}).`;
+}
 
 export async function sendToAgent(opts: SendOpts): Promise<SendResult> {
   const name = opts.name;
@@ -543,8 +557,8 @@ export async function sendToAgent(opts: SendOpts): Promise<SendResult> {
         `"${opts.name}" is one of ${who.name}'s own sessions, outside the tree. To get work done, start a task agent with agent_start; to ask ${who.name}, use queue_add.`,
       );
     }
-    await relayMessage(claude, opts.name, text, run);
-    return { woke: false, session: null };
+    const how = await deliverMessage(claude, session, text, run, opts.inbox);
+    return { woke: false, session: null, ...(how.via === "relay" ? { retyped: how.why } : {}) };
   }
 
   const previous = await readAgentSession(name, home);
@@ -552,13 +566,14 @@ export async function sendToAgent(opts: SendOpts): Promise<SendResult> {
     ? (await listLiveSessions(claude, run)).find((s) => s.sessionId === previous.sessionId)
     : undefined;
   if (previous && row && !isEnded(row)) {
-    await relayMessage(claude, name, text, run);
+    const how = await deliverMessage(claude, row, text, run, opts.inbox);
+    const note = how.via === "relay" ? ` by the Haiku relay, may have been retyped (${how.why})` : "";
     await appendFile(
       join(agentDir(name, home), "log.md"),
-      `- ${new Date().toISOString()} message from ${opts.fromPage ? "greg (page)" : opts.from ?? "unknown"} delivered\n`,
+      `- ${new Date().toISOString()} message from ${opts.fromPage ? "greg (page)" : opts.from ?? "unknown"} delivered${note}\n`,
       "utf-8",
     );
-    return { woke: false, session: previous };
+    return { woke: false, session: previous, ...(how.via === "relay" ? { retyped: how.why } : {}) };
   }
   // A finished worktree agent's folder is removed once its commits land.
   // Its history lived there, so it wakes as a new session in the repo that

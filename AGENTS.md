@@ -42,7 +42,13 @@ comb is the work layer: Claude Code background agents, best with hive
   once today's hive nightly finishes, Maya hears once, recorded in
   `~/.comb/nightly/morning.json`.
 - `src/agents.ts`: workspaces, the start path, the core contract.
-- `src/claude.ts`: the Claude Code adapter (`--bg`, `claude agents --json`).
+- `src/claude.ts`: the Claude Code adapter (`--bg`, `claude agents --json`,
+  `deliverMessage`: the inbox, else the Haiku relay, flagged).
+- `src/inbox.ts`: writes a message straight to a live session's inbox socket,
+  byte for byte, behind version and process guards (D32). The one module that
+  knows that undocumented format. Add a version to `TESTED_VERSIONS` only
+  after a send to a throwaway session on it reads back exactly. Tests get an
+  empty `CLAUDE_CONFIG_DIR` from `src/__tests__/preload.ts`.
 - `src/hive.ts`: the hive interface, including the hive MCP client the page
   uses to read tickets and memory and to queue precedents (`writeMemory`).
 - `src/transcript.ts`: reads Claude Code transcripts into feed events.
