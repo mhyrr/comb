@@ -29,6 +29,8 @@ export type Outgoing = {
   woke?: boolean;
   /** The agent could not be woken; its parent got the message instead (TK-011). */
   forwardedTo?: string;
+  /** The Haiku relay delivered it, so the agent may have got different words (TK-014). Why the inbox was not used. */
+  retyped?: string;
   error?: string;
 };
 
@@ -168,7 +170,8 @@ export function sendStatus(o: Outgoing, name: string): string {
   if (o.state === "sending") return "Sending…";
   if (o.state === "failed") return `Not sent. ${o.error ?? "The send failed."}`;
   if (o.forwardedTo) return `Not delivered: ${name} could not be woken. ${o.forwardedTo} has the message instead.`;
-  return o.woke ? `Sent. ${name} was asleep and is waking up.` : "Sent";
+  if (o.woke) return `Sent. ${name} was asleep and is waking up.`;
+  return o.retyped ? "Sent by the Haiku relay: the text may have been retyped." : "Sent";
 }
 
 /**
@@ -180,7 +183,7 @@ export class Outbox {
   private seq = 0;
   private listeners = new Set<() => void>();
 
-  constructor(private readonly post: (to: string, text: string) => Promise<{ ok: true; woke: boolean; forwardedTo?: string } | { ok: false; error: string }>) {}
+  constructor(private readonly post: (to: string, text: string) => Promise<{ ok: true; woke: boolean; forwardedTo?: string; retyped?: string } | { ok: false; error: string }>) {}
 
   subscribe(fn: () => void): () => void {
     this.listeners.add(fn);
@@ -232,6 +235,7 @@ export class Outbox {
       item.state = "sent";
       item.woke = r.woke;
       item.forwardedTo = r.forwardedTo;
+      item.retyped = r.retyped;
     } else {
       item.state = "failed";
       item.error = r.error;

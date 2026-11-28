@@ -60,6 +60,18 @@ test("a failed send keeps its text, says why, and Retry delivers it", async () =
   expect(g.calls).toEqual(["Ship it", "Ship it"]);
 });
 
+test("a message the relay delivered says the text may have been retyped (TK-014)", async () => {
+  const box = new Outbox(async () => ({ ok: true, woke: false, retyped: "Claude Code 2.1.400 is not a version comb has tested" }));
+  const { item, done } = box.send("maya", "Ship it", T0);
+  await done;
+  expect(item.retyped).toBe("Claude Code 2.1.400 is not a version comb has tested");
+  expect(sendStatus(item, "Maya")).toBe("Sent by the Haiku relay: the text may have been retyped.");
+  const exact = new Outbox(async () => ({ ok: true, woke: false }));
+  const sent = exact.send("maya", "Ship it", T0);
+  await sent.done;
+  expect(sendStatus(sent.item, "Maya")).toBe("Sent");
+});
+
 test("a message the agent could not be woken for says where it went, not Sent", () => {
   const item: Outgoing = { id: "o", to: "acme-api", text: "hi", at: T0, state: "sent", woke: false, forwardedTo: "maya" };
   expect(sendStatus(item, "acme-api")).toBe("Not delivered: acme-api could not be woken. maya has the message instead.");

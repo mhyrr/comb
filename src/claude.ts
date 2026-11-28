@@ -1,11 +1,12 @@
 /**
  * Claude Code adapter for comb agents: start a background session, list live
- * ones. Messages are not here: Claude agents use the harness's SendMessage.
+ * ones, deliver a message to one (deliverMessage: the inbox, else the relay).
  * Flags verified against Claude Code 2.1.322; see docs/design.md.
  */
 import { execSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { type InboxDeps, sendToInbox } from "./inbox";
 
 export type RunResult = { code: number; stdout: string; stderr: string };
 export type Run = (
@@ -90,11 +91,41 @@ export async function listLiveSessions(
   return parsed as LiveSession[];
 }
 
+/** How a message reached a live session. `relay`: by the Haiku relay, so the text may have been retyped, with why the inbox was not used. */
+export type Delivery = { via: "inbox" } | { via: "relay"; why: string };
+
 /**
- * Delivers a message to a live session by name. Claude has no CLI for
- * SendMessage and its transport is internal, so a one-shot `claude -p` that
- * may only use SendMessage does the send (about 5 seconds). The prompt goes on
- * stdin because --allowedTools takes a list and would swallow it.
+ * Delivers a message to a live session: straight to its inbox socket, byte
+ * for byte (inbox.ts, TK-014), or, when the inbox refuses, by the relay. The
+ * relay is a model and may retype the text, so the caller flags it.
+ */
+export async function deliverMessage(
+  claude: string,
+  to: Pick<LiveSession, "name" | "sessionId" | "pid">,
+  text: string,
+  run: Run = runProcess,
+  inbox: InboxDeps = {},
+): Promise<Delivery> {
+  let why = "the session has no pid";
+  if (to.pid !== undefined) {
+    try {
+      await sendToInbox({ pid: to.pid, sessionId: to.sessionId }, text, inbox);
+      return { via: "inbox" };
+    } catch (err) {
+      why = err instanceof Error ? err.message : String(err);
+    }
+  }
+  await relayMessage(claude, to.name, text, run);
+  return { via: "relay", why };
+}
+
+/**
+ * Delivers a message to a live session by name, through a model: the
+ * fallback for deliverMessage. Claude has no CLI for SendMessage, so a
+ * one-shot `claude -p` that may only use SendMessage does the send (about 5
+ * seconds). Haiku retypes the text into the tool call and can change it
+ * (TK-013 saw curly quotes straightened). The prompt goes on stdin because
+ * --allowedTools takes a list and would swallow it.
  */
 export async function relayMessage(claude: string, to: string, text: string, run: Run = runProcess): Promise<void> {
   const prompt = [

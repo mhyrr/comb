@@ -267,15 +267,17 @@ stays hive's. From the top: **Waiting on you** (the queue), **Now** (one line
 per agent in tree order, plus Greg's own open sessions), **Reports**
 (finished work, newest first).
 
-**The page can wake any agent.** There is no `claude send` command, and
-`SendMessage`'s local transport is internal (per-session keys), so comb does
-not imitate it. Instead the comb server starts a one-shot
-`claude -p --model haiku --allowedTools SendMessage` that sends Greg's text
-to the agent by name. Verified 2026-11-11: delivered in about 5 seconds.
-The relay carries text only; it decides nothing. Replace it if Claude Code
-ships a native send. The relay's model retypes the text, and it does not
-always type it exactly: on 2026-11-28 it turned curly quotes into straight
-ones (TK-013). So the page never expects the transcript to hold the bytes it
+**The page can wake any agent.** There is no `claude send` command. comb
+writes the message to the live session's inbox socket, the transport
+`SendMessage` uses, so the agent gets Greg's exact bytes in a fraction of a
+second (D32, 2026-11-28). When the inbox refuses (an untested Claude Code
+version, a guard that fails), a one-shot
+`claude -p --model haiku --allowedTools SendMessage` sends the text by name
+instead, in about 5 seconds, and comb flags that send: a model retyped it,
+and it can change words. Replace both if Claude Code ships a native send.
+The relay is still the fallback, and its model does not always type the
+text exactly: on 2026-11-28 it turned curly quotes into straight ones
+(TK-013). So the page never expects the transcript to hold the bytes it
 sent. A sent message matches its turn with typography folded, or by the
 screenshot files it names (`src/page/ui/outbox.ts`). A message that arrives
 mid-turn is in the transcript only as a `queued_command` attachment, which
@@ -889,6 +891,28 @@ and a briefing. Now comb files them as queue items from Maya (D23).
   `comb nightly --dry-run`. Maya's pass (she reads the briefing, does the
   spike for each bet and files 0 to 3 proposals) is in her checklist, not in
   code.
+- **D32. A message to a live session goes straight to its inbox**
+  (2026-11-28, TK-014; Greg's Go on option A). The Haiku relay retyped text:
+  TK-013 saw five curly quotes come out straight in one of Greg's page
+  messages, and nothing limited it to quotes. Claude Code has no supported
+  external send: `claude --resume <id> "text"` needs a terminal and attaches
+  it; a channel needs `--dangerously-load-development-channels`, whose
+  full-screen confirmation an unwatched `--bg` session cannot answer. So
+  `src/inbox.ts` writes the message to the session's inbox socket itself.
+  The docs cover the socket and its `{"type":"auth","token":…}` first line
+  for a session's own children; the session file, the key file and the
+  message frame were read from the 2.1.332 binary. Guards, any one of which
+  sends the message by the relay instead: the session file names the same
+  session, `peerProtocol` 1, a version in `TESTED_VERSIONS`, a socket that is
+  ours and not a symlink, a process start time that matches (no recycled
+  pid), and `lsof` showing that pid holds the socket. comb declares
+  `from-mode="prompting"`, the class the relay's `claude -p` session has, so
+  a bypass-mode session holds these messages as it held the relay's. A
+  relayed send is flagged: the agent's log.md, the agent_send reply, `comb
+  send` and the page's status line say the text may have been retyped, and
+  why the inbox was not used. After a Claude Code update, messages go by the
+  relay until someone sends to a throwaway session on the new version, reads
+  the turn back, and adds the version.
 
 ## 11. Open questions
 
@@ -940,7 +964,8 @@ Claude Code 2.1.319–2.1.322, real background sessions.
 | Same-name MCP servers | An agent's `--mcp-config` `comb` entry wins over the user-scope one |
 | `claude attach <name>` | Opens a background session in the terminal; part of the name works. Detaching (←, Ctrl+Z) leaves the session running (2.1.323) |
 | Rex CLI | Not on PATH. It lives at `/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex`; `rex __internal skill` prints its guide. A tab is `rex window new -s <session> <label> -c <dir> --keep-open --json -- <argv>`; a session is `rex new <label> -c <dir> --window <label> --json -- <argv>`. Neither shows anything in the app: `rex -C <app client> do session.select session_id=… window_id=…` does. `--autostart=false` fails instead of starting a hidden server. Commands run in the login shell's environment, so `claude` resolves (Rex 0.0.1793299046, 2026-11-12) |
-| One-shot relay | `claude -p` with only `SendMessage` allowed delivers to a live session by name in about 5 seconds. `--allowedTools` takes a list too, so send the prompt on stdin |
+| One-shot relay | `claude -p` with only `SendMessage` allowed delivers to a live session by name in about 5 seconds. `--allowedTools` takes a list too, so send the prompt on stdin. Haiku retypes the text and has straightened curly quotes (TK-013); now only the fallback (D32) |
+| Session inbox | Undocumented beyond the socket and the auth line. `~/.claude/sessions/<pid>.json` holds `messagingSocketPath`, `peerProtocol`, `version`, `procStart` (UTC). The token is `peerToken` in `<pid>.<sha256 of the socket path as written>.key`. A frame is `{"type":"auth","token":…}\n` then `{"msgV":1,"msg_id":<uuid>,"type":"user","message":{"role":"user","content":<envelope>},"priority":"next"}\n` on one connection. The receiver records it as a peer turn, `from: "unknown"`, and runs its own tag neutralizer on the content; curly quotes, tabs, trailing spaces, emoji and code pass unchanged. Two sends to a throwaway Haiku session matched byte for byte, in 174 ms with the guards (2.1.332, 2026-11-28) |
 
 ## 14. Sources
 

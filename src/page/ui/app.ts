@@ -283,7 +283,7 @@ function pinToBottom(el: HTMLElement | null) {
 
 // ---------------------------------------------------------------- composer
 
-type SendResult = { ok: true; woke: boolean; forwardedTo?: string } | { ok: false; error: string };
+type SendResult = { ok: true; woke: boolean; forwardedTo?: string; retyped?: string } | { ok: false; error: string };
 
 async function send(to: string, message: string): Promise<SendResult> {
   try {
@@ -294,7 +294,7 @@ async function send(to: string, message: string): Promise<SendResult> {
     });
     const data = await res.json();
     return res.ok
-      ? { ok: true, woke: !!data.woke, ...(data.forwardedTo ? { forwardedTo: String(data.forwardedTo) } : {}) }
+      ? { ok: true, woke: !!data.woke, ...(data.forwardedTo ? { forwardedTo: String(data.forwardedTo) } : {}), ...(data.retyped ? { retyped: String(data.retyped) } : {}) }
       : { ok: false, error: data.error ?? "Could not send." };
   } catch {
     return { ok: false, error: "comb's server is not answering. Is `comb page` still running?" };
