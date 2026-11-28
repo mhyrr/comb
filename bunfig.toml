@@ -1,0 +1,4 @@
+[test]
+# Every test gets an empty Claude Code config folder, so no test reads the
+# real ~/.claude (a live session's inbox, TK-014).
+preload = ["./src/__tests__/preload.ts"]
