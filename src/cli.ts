@@ -4,6 +4,7 @@
  * (who you are and what you know); comb is who is working on what (D24).
  */
 import { readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 
 import { formatAgentList, listAgents, retypedNote, sendToAgent, startAgent } from "./agents";
 import { UsageError } from "./errors";
@@ -14,6 +15,7 @@ import { startPage } from "./page/server";
 import { installPageService, PAGE_PORT } from "./page/service";
 import { resolveCombHome } from "./paths";
 import { addItem, formatSyncReport, syncAllPrecedents, withdrawItem, type NewItem } from "./queue";
+import { deadlineRunner, frameGoal, listSwarms, newSwarm, readMeta, readRuns, runSwarm, scanTree, formatReport, swarmsDir } from "./swarm";
 import { claudeSettingsPath, installStatusLine, runTee, statusLineStatus, undoStatusLine } from "./statusline";
 
 const usage = `comb: Claude Code background agents with one job each, a live page and a queue.
@@ -55,6 +57,17 @@ Usage:
                                  With hive: queue each precedent not yet in hive memory as a
                                  decision candidate (Greg's answers save there as he gives them;
                                  this backfills and retries failures). --dry-run prints the entries
+  comb swarm "<goal>" [--repo DIR] [--model M]
+                                 Make a swarm folder in ~/.comb/swarms and have one agent (opus) write
+                                 the goal's check. Starts nothing else: read goal/problem.md, fix it
+                                 if it is wrong, then run the swarm. With --repo, agents work in their
+                                 own copies of that repo and land on a branch swarm/<slug>
+  comb swarm run <slug> [--agents N] [--max-runs N] [--max-usd X] [--model M]
+                                 Start agents (3 at a time, sonnet, 24 runs at most) that each take one
+                                 problem from the folder, until the goal is done, only your steps are
+                                 left, or a limit is reached. Prints the tree and what it cost
+  comb swarm show <slug>         The tree and the cost so far
+  comb swarm list                Every swarm, its state and its cost
 
 Agents are Claude Code background sessions. Watch one with: claude attach <id>
 From a Claude session, use the comb MCP tools: agent_list, agent_send, agent_start.`;
@@ -172,6 +185,10 @@ async function main(args: string[]): Promise<void> {
     if (!serveOnly) open();
     await new Promise(() => {}); // serve until stopped
   }
+  if (cmd === "swarm") {
+    await swarmCommand(rest);
+    return;
+  }
   if (cmd === "start") {
     const { session, restarted, dir } = await startAgent(await parseStart(rest));
     console.log(`${restarted ? "Restarted" : "Started"} ${session.name} (session ${session.id}) in ${session.cwd}`);
@@ -226,6 +243,54 @@ function parseQueueAdd(args: string[], from = process.env.COMB_AGENT || "cli"): 
   }
   if (!out.kind) throw new UsageError(`--kind is required\n\n${usage}`);
   return { title: "", action: "", ...out, kind: out.kind, from };
+}
+
+async function swarmCommand(rest: string[]): Promise<void> {
+  const [first, ...more] = rest;
+  if (!first) throw new UsageError(usage);
+  if (first === "list") {
+    console.log(await listSwarms());
+    return;
+  }
+  const flags: Record<string, string> = {};
+  const words: string[] = [];
+  const allowed = first === "run" ? ["--agents", "--max-runs", "--max-usd", "--model"] : first === "show" ? [] : ["--repo", "--model"];
+  const args = first === "run" || first === "show" ? more : rest;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (!a.startsWith("--")) { words.push(a); continue; }
+    if (!allowed.includes(a)) throw new UsageError(`Unknown flag: ${a}\n\n${usage}`);
+    const v = args[++i];
+    if (v === undefined) throw new UsageError(`${a} needs a value`);
+    flags[a] = v;
+  }
+  const num = (flag: string): number | undefined => {
+    if (flags[flag] === undefined) return undefined;
+    const n = Number(flags[flag]);
+    if (!(n > 0)) throw new UsageError(`${flag} needs a number above 0`);
+    return n;
+  };
+  const deps = { run: deadlineRunner(), log: (line: string) => console.log(line) };
+  if (first === "run" || first === "show") {
+    if (words.length !== 1) throw new UsageError(`comb swarm ${first} needs one swarm name. List them with: comb swarm list`);
+    const dir = join(swarmsDir(), words[0]!);
+    if (first === "show") {
+      console.log(formatReport(await readMeta(dir), await scanTree(dir), await readRuns(dir), null));
+      return;
+    }
+    const { report } = await runSwarm(dir, { agents: num("--agents"), maxRuns: num("--max-runs"), maxUsd: num("--max-usd") ?? null, model: flags["--model"] }, deps);
+    console.log(`\n${report}\nSaved to ${join(dir, "report.md")}`);
+    return;
+  }
+  const repo = flags["--repo"] ? resolve(flags["--repo"]) : null;
+  const { dir, meta } = await newSwarm({ goal: words.join(" "), repo, run: deps.run });
+  console.log(`Swarm folder: ${dir}\nOne agent is writing the goal's check...`);
+  const frame = await frameGoal(dir, deps, flags["--model"]);
+  if (frame.outcome === "error") throw new Error(`The check was not written: ${frame.error}`);
+  console.log(`\n${await readFile(join(dir, "goal", "problem.md"), "utf-8")}`);
+  console.log(`That took ${frame.minutes} minutes${frame.usd === null ? "" : ` and $${frame.usd.toFixed(2)}`}.`);
+  console.log(`Nothing else has started. If the goal or its check is wrong, edit ${join(dir, "goal", "problem.md")}`);
+  console.log(`Then: comb swarm run ${meta.slug}`);
 }
 
 async function parseStart(args: string[]) {
