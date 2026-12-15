@@ -913,6 +913,31 @@ and a briefing. Now comb files them as queue items from Maya (D23).
   why the inbox was not used. After a Claude Code update, messages go by the
   relay until someone sends to a throwaway session on the new version, reads
   the turn back, and adds the version.
+- **D33. A swarm is a folder and one page of rules** (2026-12-13). `comb
+  swarm` puts many identical agents on one goal. It runs only when Greg
+  calls it. There is no planner and there are no roles.
+  - Shared state is a folder in `~/.comb/swarms/<date>-<slug>/`. A problem
+    is a folder (`problem.md` with a check, `notes.md`, and the state files
+    `claim`, `solved`, `done`, `needs-human`, `dropped`). A sub-problem is
+    a folder inside it. `scratch/` is free space for any agent.
+  - The rules are `templates/swarm-protocol.md`, copied into each swarm as
+    `PROTOCOL.md`. An agent takes one problem and exits. It tries first
+    and splits only when it cannot solve; nobody guesses up front which
+    piece is hard. A solved problem is `done` only after another agent
+    runs its check, and every agent is new, so it is always another.
+  - The confirm step: one agent writes the goal's check and stops. Greg
+    reads `goal/problem.md`, edits it, then runs the swarm.
+  - `src/swarm.ts` is a plain loop: start agents (`claude -p`) while there
+    is something to pick, free claims nobody holds, stop on done, on
+    only-Greg steps left, on three idle agents, or on a run or cost limit.
+  - With `--repo`, each agent gets its own worktree at the tip of
+    `swarm/<slug>` and lands by a fast-forward push to that branch, so a
+    race is settled by git. Greg's checkout is never touched.
+  - Cost is Claude Code's own `total_cost_usd` for each run, kept in
+    `runs.jsonl` and summed in `report.md`.
+  - Agents do not carry hive identity; the protocol is their whole brief.
+  Not done: nothing stops an agent editing a check except the rule and
+  the confirming agent; swarms are not on the page.
 
 ## 11. Open questions
 

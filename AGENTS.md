@@ -55,6 +55,9 @@ comb is the work layer: Claude Code background agents, best with hive
 - `src/statusline.ts`: the status-line tee (D28): `comb statusline` saves
   Claude Code's `rate_limits` to `~/.comb/cache/rate-limits.json`, then runs
   the old status line; install and undo for `comb init`.
+- `src/swarm.ts`: `comb swarm` (D33): the swarm folder, what an agent may
+  pick, the loop that starts `claude -p` agents, and the cost report. The
+  agents' rules are `templates/swarm-protocol.md`.
 - `src/limits.ts`: the plan-limit bars (session and weekly), read from that
   cache, with a warning when settings.json no longer runs the tee.
 - `src/timeline.ts`: Now's "What each agent did", the last 24 hours per
