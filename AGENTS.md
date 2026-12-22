@@ -51,6 +51,10 @@ comb is the work layer: Claude Code background agents, best with hive
   what an agent would have done without Greg. The page never reads it, and
   nothing that reaches the browser may carry it before he answers.
   `src/score.ts` gathers the facts hourly and counts for `comb score`; no model runs in it.
+- `src/authority.ts`: the authority table (D37), `authority` in config.json,
+  read again for every act; any doubt means ask. `src/land.ts` is `comb land`,
+  a dry run of the software checks before a PR could merge without Greg. It
+  must never hold a merge call. Neither may be loosened by an agent.
 - `src/agents.ts`: workspaces, the start path, the core contract.
 - `src/claude.ts`: the Claude Code adapter (`--bg`, `claude agents --json`,
   `deliverMessage`: the inbox, else the Haiku relay, flagged).
@@ -88,7 +92,7 @@ comb is the work layer: Claude Code background agents, best with hive
   browser code (plain TypeScript, bundled into the binary by Bun).
 - `src/paths.ts`: `~/.comb`.
 - `src/config.ts`: `~/.comb/config.json` (`userName`, `hive`, `nightlyAsks`,
-  `identityFile`, `defaultModel`, `foldAfterHours`, `shadow`) and `renderTemplate` for `templates/`. The
+  `identityFile`, `defaultModel`, `foldAfterHours`, `shadow`, `authority`) and `renderTemplate` for `templates/`. The
   human's internal id stays `greg` whatever the name.
 - `src/models.ts`: the model aliases Greg picks from (D25). One list; no Node
   imports, because the page's browser code uses it too.

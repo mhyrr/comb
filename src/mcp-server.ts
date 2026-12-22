@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import { formatAgentList, GREG, listAgents, retypedNote, sendToAgent, startAgent } from "./agents";
 import { human, readCombConfig } from "./config";
+import { authorityFor } from "./authority";
 import { inShadow, WHATS } from "./shadow";
 import { findClaudeBin, listLiveSessions } from "./claude";
 import { MODELS } from "./models";
@@ -92,7 +93,7 @@ server.registerTool("agent_send", {
 /** The shadow record (D36). It is hidden from the page until the card is answered, so it must not be said anywhere else. */
 const shadowFields = (when: string) => ({
   would: z.enum(["act", "ask"]).optional().describe(
-    `The shadow record: if you were allowed to start this without ${who.name}, would you act, or still ask? ${when} It changes nothing: ` +
+    !process.env.COMB_AGENT ? "For comb's own agents only. Leave would, what and would_why out." : `The shadow record: if you were allowed to start this without ${who.name}, would you act, or still ask? ${when} It changes nothing: ` +
     `the card waits for ${who.name} either way. ${who.Name} must not see it before answering, so write it here and nowhere else: not in the card, a message, a report, log.md, memory, or what you say in your own turn. ` +
     "Judge honestly; it is scored later against the answer and the outcome.",
   ),
@@ -194,7 +195,9 @@ server.registerTool("queue_update", {
 }, async ({ id, ...update }) => {
   try {
     const item = await updateItem(id, update, (await caller()) ?? "unknown");
-    return { content: [{ type: "text" as const, text: `Updated ${item.id}.` }] };
+    // The software checks belong beside the agent's own (D37), so it is told to run them where a row covers the project.
+    const next = update.ready !== undefined && authorityFor("land", item.project).mode !== "ask" ? ` Now run \`comb land ${item.result}\` once: it records which software checks pass, and merges nothing. It runs the tests, for up to 15 minutes, so run it in the background. Do not act on what it says.` : "";
+    return { content: [{ type: "text" as const, text: `Updated ${item.id}.${next}` }] };
   } catch (err) {
     return fail(err);
   }

@@ -247,18 +247,20 @@ test("the fact is stored once, for the fixed rule to use; one that cannot be rea
   await go(id);
   const project = { projects: [{ name: "shop", path }] };
   const busy: FactOpts["turns"] = async () => ({ files: [], isAgent: () => false, since: later(-20).getTime() });
-  await facts(later(2), { ...project, turns: busy });
+  await facts(later(7), { ...project, turns: busy });
   expect(readShadow(id, home)!.gregIn).toBeUndefined(); // the index no longer covers those 48 hours
   const commits = (k: number): Run => async (a, o) => (a[0] === "git" ? { ...ok, stdout: a.includes("log") ? Array.from({ length: k }, () => String(later(-3).getTime() / 1000)).join("\n") : "" } : run(a, o));
-  await facts(later(2), { ...project, run: commits(4) });
+  await facts(later(5), { ...project, run: commits(4) });
+  expect(readShadow(id, home)!.gregIn).toBeUndefined(); // a turn that was running then may not have ended
+  await facts(later(6), { ...project, run: commits(4) });
   expect(readShadow(id, home)!.gregIn).toEqual({ in: false, minutes: 0, commits: 4 });
-  await facts(later(3), { ...project, run: commits(9) });
+  await facts(later(7), { ...project, run: commits(9) });
   expect(readShadow(id, home)!.gregIn!.commits).toBe(4);
   const s = await score({ home, ...WINDOW });
   expect([s.maya, s.rule]).toEqual([{ "unneeded question": 1 }, { pending: 1 }]); // the rule would have acted
 
   const two = await card("act");
-  await facts(later(2), { ...project, run: commits(5) });
+  await facts(later(7), { ...project, run: commits(5) });
   expect(readShadow(two, home)!.gregIn!.in).toBe(true);
 });
 
@@ -346,6 +348,12 @@ test("a press closes the record too, and a hold lets the silent notice come agai
   const t = setInterval(() => release(), 1);
   await slow; clearInterval(t);
 
+  const conflict = await card(null, "fix", { kind: "review", result: "o/shop#8" });
+  Object.assign(pr, { state: "OPEN", mergeable: "CONFLICTING" });
+  await updateItem(conflict, { ready: "Ran it.", commit: A, into: "main", deploys: "nothing" }, "checker", home, later(3));
+  await pressMerge(conflict, { sha: A, into: "main" }, { home, gh: "gh", run, now: later(5) });
+  await expect(updateItem(conflict, { would: "act", what: "fix", would_why: "late" }, "maya", home, later(6))).rejects.toThrow("record is closed");
+
   Object.assign(pr, { state: "OPEN" });
   const two = await card("act");
   await go(two);
@@ -375,9 +383,49 @@ test("agents' commits are not Greg's: not on their branches, not from their turn
   const files = [{ dir: path.replace(/[^A-Za-z0-9]/g, "-"), turns: [{ id: "t", session: "agent", end: later(-9.5).getTime(), ms: H }] }];
   const id = await card("ask");
   const { runProcess } = await import("../claude");
-  await facts(later(1), { run: runProcess, projects: [{ name: "shop", path }], turns: async () => ({ files, isAgent: (s) => s === "agent", since: 0 }) });
+  await facts(later(7), { run: runProcess, projects: [{ name: "shop", path }], turns: async () => ({ files, isAgent: (s) => s === "agent", since: 0 }) });
   expect(readShadow(id, home)!.gregIn).toEqual({ in: false, minutes: 0, commits: 2 });
   // Both at work at once: his own turn makes the commit his.
   const t = (session: string) => ({ id: session, session, end: 10_000, ms: 5_000 });
   expect(ownCommits([7_000], [t("agent"), t("me")], (s) => s === "agent")).toBe(1);
+});
+
+test("a checked PR that another replaced asks for a look, and the bar is not met until then", async () => {
+  const id = await checked();
+  Object.assign(pr, { state: "CLOSED" });
+  await updateItem(id, { result: "o/shop#7" }, "builder", home, later(4));
+  expect(await landsOf()).toEqual(["look"]);
+
+  // One PR GitHub cannot show does not hide what became of the next one.
+  await updateItem(id, { ready: "Ran it.", commit: B, into: "main", deploys: "nothing" }, "checker", home, later(5));
+  Object.assign(pr, { headRefOid: B });
+  merge(later(6));
+  const no6: Run = async (a, o) => (a[2] === "view" && a[3] === "6" ? { code: 1, stdout: "", stderr: "no such PR" } : run(a, o));
+  await runFollow({ home, gh: "gh", run: no6, now: later(7) });
+  messages = "Reverts O/Shop#7";
+  expect((await facts(later(300), { run: no6 })).join()).toContain("no such PR");
+  expect((await landsOf()).sort()).toEqual(["look", "wrong landing"]);
+});
+
+test("work that had merged before the Go stays wasted when the card gets a second PR", async () => {
+  const id = await card("act", "fix", { kind: "review", result: "o/shop#6" });
+  await updateItem(id, { ready: "Ran it.", commit: A, into: "main", deploys: "nothing" }, "checker", home, T0);
+  merge(later(0.5)); // on GitHub, before he said go
+  await go(id);
+  await runFollow({ home, gh: "gh", run, now: later(2) });
+  await facts(later(2));
+  expect(await startsOf()).toEqual({ [id]: "wasted act" });
+  await updateItem(id, { result: "report.md" }, "builder", home, later(3));
+  await updateItem(id, { verified: "Read it." }, "checker", home, later(4));
+  expect(await startsOf()).toEqual({ [id]: "wasted act" });
+});
+
+test("the same holds when no agent had checked the first PR", async () => {
+  const id = await card("act");
+  await updateItem(id, { result: "o/shop#6" }, "builder", home, T0);
+  Object.assign(pr, { mergedAt: later(0.5).toISOString(), state: "MERGED", mergeCommit: { oid: "c0ffee" } });
+  await go(id);
+  await runFollow({ home, gh: "gh", run, now: later(2) });
+  await finish(id); // a second result
+  expect(await startsOf()).toEqual({ [id]: "wasted act" });
 });

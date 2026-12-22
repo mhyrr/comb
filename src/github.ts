@@ -354,9 +354,15 @@ function firstLine(s: string): string {
   return s.trim().split("\n")[0]?.trim() ?? "";
 }
 
+/** Without the variables that point git at a repo (GIT_DIR and the like, set inside a hook): with them, `git -C <dir>` works on another repo than <dir>. */
+export function withoutGit(env: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) if (v !== undefined && (!k.startsWith("GIT_") || /^GIT_(SSH|ASKPASS)/.test(k))) out[k] = v;
+  return out;
+}
+
 export function plainEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+  const env = withoutGit(process.env);
   env.GH_PROMPT_DISABLED = "1";
   env.GIT_TERMINAL_PROMPT = "0";
   return env;

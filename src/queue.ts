@@ -15,7 +15,7 @@ import { isModel, MODELS, picksModel } from "./models";
 import { isReady } from "./ready";
 import type { MemoryWriter } from "./hive";
 import { getCombPaths } from "./paths";
-import { checkFiling, localDay as shadowDay, noteShadow, recordFiling } from "./shadow";
+import { checkFiling, isDay, localDay as shadowDay, noteShadow, recordFiling } from "./shadow";
 
 export const KINDS = ["proposal", "decision", "review", "blocker"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -359,7 +359,6 @@ function normalResult(s: string): string | null {
   if (/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|(?:^|\s)[\w.-]+\/[\w.-]+#\d+/i.test(s)) throw new UsageError("Give the PR alone, as owner/repo#12 or its link, with no other text.");
   return oneLine(s).slice(0, 300) || null;
 }
-const isDay = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
 
 /**
  * Whether comb still follows this card's work: Greg said go (or redirected),
@@ -418,7 +417,7 @@ export async function updateItem(id: string, u: CardUpdate, by: string, home?: s
   if (given.length !== 1) throw new UsageError("Give exactly one of result, ready, hold, verified, dropped, outcome or would.");
   const filing = checkFiling({ would: u.would, what: u.what, why: u.would_why });
   if (filing) return patchItem(id, (q) => {
-    if (q.status !== "open" || q.pressed) throw new UsageError("Greg already answered this card, or it was withdrawn, so its record is closed.");
+    if (q.status !== "open" || q.pressed || q.mergeError) throw new UsageError("Greg already answered this card, or it was withdrawn, so its record is closed.");
     recordFiling(id, filing, oneLine(by) || "unknown", home, now);
   }, home);
   const into = u.into?.trim().replace(/^(refs\/heads\/|origin\/)/, "") ?? "";
@@ -445,6 +444,8 @@ export async function updateItem(id: string, u: CardUpdate, by: string, home?: s
       return;
     }
     if (u.result !== undefined) {
+      const landed = q.landed?.split(" ")[0];
+      if (landed) noteShadow(id, (s) => { s.landedBefore ??= landed; }, home);
       q.result = normalResult(u.result);
       q.resultBy = who;
       q.landed = q.verified = q.dropped = null;

@@ -23,8 +23,12 @@ export type Shadow = {
   /** Whether Greg was working in the card's project in the 48 hours before it was filed (score.ts). */
   gregIn?: { in: boolean; minutes: number; commits: number };
   verdicts: { at: string; day: string; by: string; pr: string; commit: string; would: "land" | "hold"; why: string }[];
+  /** What `comb land` said of a commit (land.ts): the software checks that failed, or none. */
+  software: { at: string; commit: string; failed: string[] }[];
   /** Commits Greg refused to merge after a check said land. */
   refused: { at: string; commit: string }[];
+  /** When a result landed that the card has since replaced with another; the earliest. */
+  landedBefore?: string;
   /** Set by Greg's answer: whether it was a Go with no note. sendBack reuses the card's note, so it is kept here. */
   plainGo?: boolean;
   /**
@@ -34,7 +38,7 @@ export type Shadow = {
   landings: { pr: string; at: string; head: string; merge: string; into: string | null; stood?: boolean }[];
 };
 
-const empty = (): Shadow => ({ verdicts: [], refused: [], landings: [] });
+const empty = (): Shadow => ({ verdicts: [], software: [], refused: [], landings: [] });
 const pathOf = (id: string, home?: string) => join(getCombPaths(home).queueDir, id, "shadow.json");
 
 export function readShadow(id: string, home?: string): Shadow | null {
@@ -93,4 +97,5 @@ export function inShadow(config: Pick<CombConfig, "shadow">, now = new Date()): 
   return config.shadow.from <= day && day <= config.shadow.to;
 }
 
+export const isDay = (s: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
 export const localDay = (d: Date): string => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;

@@ -6,10 +6,10 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import { formatAgentList, listAgents, retypedNote, sendToAgent, startAgent } from "./agents";
+import { formatAgentList, GREG, listAgents, retypedNote, sendToAgent, startAgent } from "./agents";
 import { UsageError } from "./errors";
 import { combInit, runInitSteps } from "./init";
-import { detectHive, HIVE_URL, HiveClient, listHiveProjects } from "./hive";
+import { detectHive, HIVE_URL, HiveClient, hiveProjectPaths, listHiveProjects } from "./hive";
 import { formatVerify, verifyInbox } from "./inboxverify";
 import { formatMorning, formatNightly, NIGHTLY_EVERY_MS, NIGHTLY_FROM, runMorning, runNightly } from "./nightly";
 import { startPage } from "./page/server";
@@ -17,6 +17,8 @@ import { installPageService, PAGE_PORT } from "./page/service";
 import { readCombConfig } from "./config";
 import { resolveCombHome } from "./paths";
 import { addItem, formatSyncReport, syncAllPrecedents, withdrawItem, type NewItem } from "./queue";
+import { formatLand, landChecks } from "./land";
+import { pause } from "./authority";
 import { formatScore, score } from "./score";
 import { FOLLOW_EVERY_MS, formatFollow, runFollow } from "./follow";
 import { findGhBin } from "./github";
@@ -62,6 +64,11 @@ Usage:
                                  what changes for you on go, from your side of the screen
   comb follow [--dry-run]        Check approved work now: which PRs merged, closed or stalled. The page
                                  does this hourly and tells Maya once per event
+  comb land <pr>                 A dry run: every check a PR must pass before it could merge without
+                                 you, with its result. It merges nothing. "authority" in config.json
+                                 says where that could ever be allowed; no row means ask you
+  comb pause "<why>"             Put every row of that table back to asking you, at once. Undo it by
+                                 deleting ~/.comb/paused
   comb score [--from D] [--to D] Compare what agents said they would do without you with what you did
                                  and what came of it. Days are YYYY-MM-DD; the default is "shadow" in
                                  config.json. Reads files only; no model runs
@@ -173,6 +180,19 @@ async function main(args: string[]): Promise<void> {
     if (rest.length > (dryRun ? 1 : 0)) throw new UsageError(usage);
     const notify = (message: string) => sendToAgent({ name: NIGHTLY_FROM, message });
     console.log(formatFollow(await runFollow({ gh: findGhBin(), dryRun, notify })));
+    return;
+  }
+  if (cmd === "land") {
+    if (rest.length !== 1) throw new UsageError(usage);
+    const r = await landChecks(rest[0]!, { gh: findGhBin(), projects: hiveProjectPaths(detectHive().home) });
+    console.log(formatLand(r));
+    if (!r.ok) process.exitCode = 1;
+    return;
+  }
+  if (cmd === "pause") {
+    if (rest.length !== 1) throw new UsageError(usage);
+    const file = pause(rest[0]!, process.env.COMB_AGENT || GREG);
+    console.log(`Paused. Every act asks first until ${file} is deleted.`);
     return;
   }
   if (cmd === "score") {
