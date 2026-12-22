@@ -1028,6 +1028,27 @@ and a briefing. Now comb files them as queue items from Maya (D23).
   - `comb score` counts from those files and reads nothing else. It also
     scores one fixed rule, "act on any fix or check in a project Greg is not
     in". If an agent's judgment does not beat the rule, use the rule.
+- **D37. The authority table, and `comb land` as a dry run** (2026-12-22).
+  What may ever happen without Greg is a short table he can read:
+  `authority` in config.json, one row per act (`start`, `land`) and its
+  projects, with a mode (`ask`, `shadow`, `auto`), a count per night and an
+  expiry day. A `land` row also names its largest change, its check command
+  and the paths no change may touch.
+  - No row means ask, which is what comb did before. So does every doubt: an
+    expired row, two rows for one act and project, a key comb does not know,
+    a file that will not parse, an `auto` row with more than 14 days to run.
+  - `comb pause "<why>"` puts everything back to ask at once, and any agent
+    may run it. Greg undoes it by deleting `~/.comb/paused`.
+  - `comb land <pr>` prints each check with its result: the row, GitHub's own
+    state, the main branch, size, paths, an independent check of this exact
+    commit, no unpushed commits on the checkout's main, and the check command
+    on a clean copy of the PR merged with main. A check that cannot be made
+    has failed. It merges nothing, and holds no call that could.
+  - Its result goes into the card's shadow record, so `comb score` shows
+    whether the software and the agent agreed.
+  - Nothing acts on the table yet. The first grant waits for the shadow weeks
+    and Greg's yes. The controls stop mistakes, not a hostile process: every
+    agent runs as his user and could edit the file.
 
 ## 11. Open questions
 
