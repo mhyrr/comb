@@ -419,3 +419,13 @@ test("work that had merged before the Go stays wasted when the card gets a secon
   await updateItem(id, { verified: "Read it." }, "checker", home, later(4));
   expect(await startsOf()).toEqual({ [id]: "wasted act" });
 });
+
+test("the same holds when no agent had checked the first PR", async () => {
+  const id = await card("act");
+  await updateItem(id, { result: "o/shop#6" }, "builder", home, T0);
+  Object.assign(pr, { mergedAt: later(0.5).toISOString(), state: "MERGED", mergeCommit: { oid: "c0ffee" } });
+  await go(id);
+  await runFollow({ home, gh: "gh", run, now: later(2) });
+  await finish(id); // a second result
+  expect(await startsOf()).toEqual({ [id]: "wasted act" });
+});

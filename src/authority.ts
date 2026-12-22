@@ -15,10 +15,10 @@ import { isDay, localDay } from "./shadow";
 
 export const ACTS = ["start", "land"] as const;
 export type Act = (typeof ACTS)[number];
-/** The longest a row in `auto` may still have to run. Then it is Greg's to renew. */
+/** The longest a row in `auto` may run, from its `from` day. Then it is Greg's to renew. */
 export const AUTO_MAX_DAYS = 14;
 
-type Common = { projects: string[]; mode: "ask" | "shadow" | "auto"; perNight: number; expires: string };
+type Common = { projects: string[]; mode: "ask" | "shadow" | "auto"; perNight: number; from?: string; expires: string };
 export type StartRow = Common & { act: "start" };
 export type LandRow = Common & {
   act: "land";
@@ -26,35 +26,43 @@ export type LandRow = Common & {
   maxLines: number;
   /** The command that must pass in a clean copy of the PR merged with its base. */
   check: string;
-  /** Paths no change may touch, as globs. `[]` says none, on purpose. */
+  /**
+   * Files and folders no change may touch: a path, a glob, or a bare name (`.env`, `*.pem`), which counts in
+   * every folder. `[]` says none, on purpose. The check runs the PR's own copy of the tests, so name what they must not weaken.
+   */
   never: string[];
 };
 export type Row = StartRow | LandRow;
 export type Standing<R> = { mode: "ask"; why: string } | { mode: "shadow" | "auto"; row: R };
 
 const count = (v: unknown, min: number): v is number => typeof v === "number" && Number.isInteger(v) && v >= min;
-const texts = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim());
+const texts = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string" && x !== "" && x === x.trim());
 
 /** What is wrong with a row, or null. A key it does not know counts: it can be a limit someone meant, misspelled. */
 function flaw(r: Record<string, unknown>): string | null {
-  const known = ["act", "projects", "mode", "perNight", "expires", ...(r.act === "land" ? ["maxLines", "check", "never"] : [])];
+  const known = ["act", "projects", "mode", "perNight", "from", "expires", ...(r.act === "land" ? ["maxLines", "check", "never"] : [])];
   const odd = Object.keys(r).find((k) => !known.includes(k));
   if (odd) return `it has "${odd}", which comb does not know`;
   if (!texts(r.projects) || !r.projects.length) return "projects must name at least one project";
   if (r.mode !== "ask" && r.mode !== "shadow" && r.mode !== "auto") return "mode must be ask, shadow or auto";
   if (!count(r.perNight, 1)) return "perNight must be 1 or more";
   if (typeof r.expires !== "string" || !isDay(r.expires)) return "expires must be a day, YYYY-MM-DD";
+  if (r.from !== undefined && (typeof r.from !== "string" || !isDay(r.from) || r.from > r.expires)) return "from must be a day, YYYY-MM-DD, not after expires";
+  if (r.mode === "auto") {
+    if (!r.from) return "an auto row needs from, the day it starts";
+    if (Date.parse(r.expires) - Date.parse(r.from as string) > AUTO_MAX_DAYS * 86_400_000) return `an auto row may run for ${AUTO_MAX_DAYS} days at most`;
+  }
   if (r.act !== "land") return null;
   if (!count(r.maxLines, 1)) return "maxLines must be 1 or more";
   if (typeof r.check !== "string" || !r.check.trim()) return "check must be a command";
-  if (!texts(r.never)) return "never must be a list of paths; [] says none";
+  if (!texts(r.never)) return "never must be a list of paths, with no spaces around them; [] says none";
   return null;
 }
 
 const pausePath = (home: string) => join(home, "paused");
 
-/** Whether `act` in `project` may happen without Greg, right now. */
-export function authorityFor<A extends Act>(act: A, project: string | null, home = resolveCombHome(), now = new Date()): Standing<Extract<Row, { act: A }>> {
+/** Whether `act` in `project` may happen without Greg, right now. With `known`, a row that names a project comb does not have means ask: it can be a limit, misspelled. */
+export function authorityFor<A extends Act>(act: A, project: string | null, home = resolveCombHome(), now = new Date(), known: string[] | null = null): Standing<Extract<Row, { act: A }>> {
   const ask = (why: string) => ({ mode: "ask" as const, why });
   if (existsSync(pausePath(home))) return ask(`everything is paused (${pausePath(home)})`);
   let table: unknown;
@@ -69,7 +77,9 @@ export function authorityFor<A extends Act>(act: A, project: string | null, home
   const rows = table.filter((r): r is Record<string, unknown> => !!r && typeof r === "object" && !Array.isArray(r));
   // A row whose act or projects cannot be read could be about this one, and could be a limit.
   if (rows.length < table.length || rows.some((r) => !(ACTS as readonly unknown[]).includes(r.act) || !texts(r.projects))) return ask("a row of the table cannot be read");
-  const mine = rows.filter((r) => r.act === act && (r.projects as string[]).includes(project));
+  const odd = rows.flatMap((r) => r.projects as string[]).find((p) => !/^[\w.-]+$/.test(p) || (known && !known.includes(p)));
+  if (odd) return ask(`the table names a project comb does not know: ${odd}`);
+  const mine = rows.filter((r) => r.act === act && (r.projects as string[]).some((p) => p.toLowerCase() === project.toLowerCase()));
   if (!mine.length) return ask(`no row lets anyone ${act} in ${project}`);
   if (mine.length > 1) return ask(`more than one row covers ${act} in ${project}`);
   const bad = flaw(mine[0]!);
@@ -77,8 +87,7 @@ export function authorityFor<A extends Act>(act: A, project: string | null, home
   const row = mine[0] as unknown as Extract<Row, { act: A }>;
   if (row.mode === "ask") return ask(`the row for ${act} in ${project} says ask`);
   if (row.expires < localDay(now)) return ask(`the row for ${act} in ${project} expired on ${row.expires}`);
-  const furthest = localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + AUTO_MAX_DAYS));
-  if (row.mode === "auto" && row.expires > furthest) return ask(`the row for ${act} in ${project} runs for more than ${AUTO_MAX_DAYS} days`);
+  if (row.from && localDay(now) < row.from) return ask(`the row for ${act} in ${project} starts on ${row.from}`);
   return { mode: row.mode, row };
 }
 

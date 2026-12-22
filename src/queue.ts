@@ -444,6 +444,8 @@ export async function updateItem(id: string, u: CardUpdate, by: string, home?: s
       return;
     }
     if (u.result !== undefined) {
+      const landed = q.landed?.split(" ")[0];
+      if (landed) noteShadow(id, (s) => { s.landedBefore ??= landed; }, home);
       q.result = normalResult(u.result);
       q.resultBy = who;
       q.landed = q.verified = q.dropped = null;

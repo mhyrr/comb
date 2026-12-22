@@ -27,6 +27,8 @@ export type Shadow = {
   software: { at: string; commit: string; failed: string[] }[];
   /** Commits Greg refused to merge after a check said land. */
   refused: { at: string; commit: string }[];
+  /** When a result landed that the card has since replaced with another; the earliest. */
+  landedBefore?: string;
   /** Set by Greg's answer: whether it was a Go with no note. sendBack reuses the card's note, so it is kept here. */
   plainGo?: boolean;
   /**

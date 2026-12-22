@@ -196,7 +196,7 @@ server.registerTool("queue_update", {
   try {
     const item = await updateItem(id, update, (await caller()) ?? "unknown");
     // The software checks belong beside the agent's own (D37), so it is told to run them where a row covers the project.
-    const next = update.ready !== undefined && authorityFor("land", item.project).mode !== "ask" ? ` Now run \`comb land ${item.result}\` once: it records which software checks pass, and merges nothing. Do not act on what it says.` : "";
+    const next = update.ready !== undefined && authorityFor("land", item.project).mode !== "ask" ? ` Now run \`comb land ${item.result}\` once: it records which software checks pass, and merges nothing. It runs the tests, for up to 15 minutes, so run it in the background. Do not act on what it says.` : "";
     return { content: [{ type: "text" as const, text: `Updated ${item.id}.${next}` }] };
   } catch (err) {
     return fail(err);

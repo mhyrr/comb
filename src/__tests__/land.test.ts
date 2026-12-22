@@ -12,8 +12,8 @@ import { join } from "node:path";
 
 import { authorityFor, pause } from "../authority";
 import { runProcess, type Run } from "../claude";
-import { formatLand, landChecks, stopLate, type LandOpts } from "../land";
-import { addItem, recordAnswer, updateItem } from "../queue";
+import { covers, formatLand, landChecks, stopLate, type LandOpts } from "../land";
+import { addItem, recordAnswer, sendBack, updateItem } from "../queue";
 import { formatScore, score } from "../score";
 import { readShadow } from "../shadow";
 
@@ -40,13 +40,13 @@ beforeAll(async () => {
 });
 afterAll(async () => { await rm(root, { recursive: true, force: true }); });
 
-let pr: Record<string, unknown>, files: [number, string, string | null][], total: number | null, calls: string[], n = 0;
+let pr: Record<string, unknown>, files: [number, string, string | null, string][], total: number | null, calls: string[], n = 0;
 beforeEach(async () => {
   home = join(root, `home${++n}`); await mkdir(home);
   table(ROW);
   calls = []; total = null;
-  files = [[3, "new.txt", null]];
-  pr = { state: "OPEN", headRefOid: head, baseRefName: "main", isDraft: true, mergeable: "MERGEABLE", mergeStateStatus: "DRAFT", statusCheckRollup: [] };
+  files = [[3, "new.txt", null, "added"]];
+  pr = { state: "OPEN", isCrossRepository: false, headRefOid: head, baseRefName: "main", isDraft: true, mergeable: "MERGEABLE", mergeStateStatus: "DRAFT", statusCheckRollup: [] };
 });
 const table = (...rows: unknown[]) => writeFileSync(join(home, "config.json"), JSON.stringify({ authority: rows }));
 
@@ -70,7 +70,7 @@ async function card(by = "checker", commitSha = head, into = "main") {
   return id;
 }
 const land = (extra: Partial<LandOpts> = {}) => landChecks("https://github.com/o/shop/pull/6", { home, gh: "gh", projects: [{ name: "shop", path: checkout }], run, now: NOW, ...extra });
-const failed = (r: Awaited<ReturnType<typeof land>>) => r.checks.filter((c) => !c.ok).map((c) => c.name);
+const failed = (r: Awaited<ReturnType<typeof land>>) => r.checks.filter((c) => !c.ok && !c.skipped).map((c) => c.name);
 
 test("a small checked PR passes every check, is not merged, and leaves the checkout alone", async () => {
   const id = await card();
@@ -96,20 +96,26 @@ test("the source holds no merge on GitHub, and does not import the press", () =>
 });
 
 const breaks: [string, string[], () => unknown, Partial<LandOpts>?][] = [
-  ["no row", ["row", "size", "paths", "check"], () => table()],
+  ["no row", ["row", "size", "paths"], () => table()],
   ["a closed PR", ["open"], () => { pr.state = "CLOSED"; }],
   ["a conflict", ["open"], () => { pr.mergeable = "CONFLICTING"; }],
   ["a failing GitHub check", ["open"], () => { pr.statusCheckRollup = [{ __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE" }]; }],
-  ["too many lines", ["size"], () => { files = [[60, "new.txt", null], [41, "b.txt", null]]; }],
-  ["a protected path", ["paths"], () => { files = [[1, "Deploy/site.yml", null]]; }],
-  ["a protected file moved away", ["paths"], () => { files = [[0, "x.yml", "deploy/site.yml"]]; }],
+  ["too many lines", ["size"], () => { files = [[60, "new.txt", null, "added"], [41, "b.txt", null, "modified"]]; }],
+  ["a protected path", ["paths"], () => { files = [[1, "Deploy/site.yml", null, "modified"]]; }],
+  ["a protected file moved away", ["paths"], () => { files = [[0, "x.yml", "deploy/site.yml", "renamed"]]; }],
+  ["a binary file", ["size"], () => { files = [[0, "logo.png", null, "modified"]]; }],
+  ["a fork", ["open"], () => { pr.isCrossRepository = true; }],
+  ["a repo GitHub does not name", ["open"], () => { delete pr.isCrossRepository; }],
+  ["a row for a project comb does not have", ["row", "size", "paths"], () => table(ROW, { ...ROW, projects: ["shpo"], mode: "ask" })],
   ["files GitHub did not list", ["size", "paths"], () => { total = 9; }],
   ["a failing test", ["check"], () => table({ ...ROW, check: "echo two broke; exit 3" })],
 ];
 for (const [what, names, set, extra] of breaks) test(`${what} fails: ${names.join(", ")}`, async () => {
   await card();
   await set();
-  const r = await land(extra);
+  const ran = join(home, "ran");
+  const r = await land({ runCheck: async (a, o) => { writeFileSync(ran, ""); return runProcess(a, o); }, ...extra });
+  expect(existsSync(ran)).toBe(what === "a failing test"); // the PR's code runs only when all the rest passed
   expect(failed(r)).toEqual(names as typeof r.checks[number]["name"][]);
   expect(r.ok).toBe(false);
   expect(formatLand(r)).toContain("this would wait for you");
@@ -141,13 +147,13 @@ test("unpushed commits on the checkout's main fail, and a PR that moved is not t
   try { expect(failed(await land())).toEqual(["local"]); } finally { git(checkout, "reset", "-q", "--hard", was); }
   pr.headRefOid = "c".repeat(40);
   const r = await land();
-  expect(failed(r)).toEqual(["verdict", "local", "check"]);
-  expect(r.checks.at(-1)!.says).toContain("moved while it was being checked");
+  expect(failed(r)).toEqual(["verdict", "local"]);
+  expect(r.checks.find((c) => c.name === "local")!.says).toContain("moved while it was being checked");
 });
 
 test("a project comb does not know, or two in one repo, means ask", async () => {
   await card();
-  expect(failed(await land({ projects: [] }))).toEqual(["row", "size", "paths", "local", "check"]);
+  expect(failed(await land({ projects: [] }))).toEqual(["row", "size", "paths", "local"]);
   expect((await land({ projects: [{ name: "shop", path: checkout }, { name: "shop2", path: checkout }] })).checks[0]!.ok).toBe(false);
 });
 
@@ -157,6 +163,73 @@ test("a check that hangs is stopped, its children too", async () => {
   expect(r.code).not.toBe(0);
   await Bun.sleep(1100);
   expect(existsSync(mark)).toBe(false);
+});
+
+test("a protected name covers what a person would mean by it", () => {
+  for (const [never, path] of [[".env", "app/.env"], [".env", ".env"], ["*.pem", "certs/key.pem"], ["app/[id]/page.tsx", "app/[id]/page.tsx"], ["deploy", "deploy/a/b.yml"], ["deploy/", "x/deploy/b.yml"],
+    ["./deploy", "deploy/b"], ["infra/prod", "infra/prod/x"], ["**/*.sql", "db/.hidden/x.sql"], [".github/**", ".github/workflows/ci.yml"], ["infra/*.tf", "infra/main.tf"], ["/", "any.txt"]] as const) {
+    expect([never, path, covers(never, path)]).toEqual([never, path, true]);
+  }
+  for (const [never, path] of [[".env", "app/x.env.ts"], ["deploy", "deployed/x"], ["infra/prod", "infra/production/x"], ["infra/prod", "x/infra/prod"]] as const) {
+    expect([never, path, covers(never, path)]).toEqual([never, path, false]);
+  }
+});
+
+test("a commit Greg refused, or work an agent dropped, does not pass on a second check", async () => {
+  const id = await card();
+  await sendBack(id, "Not like this.", home, NOW);
+  const again = { ready: "Ran it.", commit: head, into: "main", deploys: "nothing" };
+  await updateItem(id, again, "checker", home, NOW);
+  const r = await land();
+  expect(failed(r)).toEqual(["verdict"]);
+  expect(formatLand(r)).toContain("Greg refused this commit");
+  await rm(join(home, "queue", id), { recursive: true });
+  await updateItem(await card(), { dropped: "Will not finish." }, "maya", home, NOW);
+  expect(failed(await land())).toEqual(["verdict"]);
+});
+
+test("a GIT_DIR in the environment, as inside a hook, moves nothing in the checkout", async () => {
+  await card();
+  const state = () => [git(checkout, "for-each-ref"), git(checkout, "status", "--porcelain"), git(checkout, "symbolic-ref", "HEAD")];
+  const before = state();
+  const vars = { GIT_DIR: join(checkout, ".git"), GIT_WORK_TREE: checkout, GIT_INDEX_FILE: join(checkout, ".git", "index") };
+  Object.assign(process.env, vars);
+  let r;
+  try { r = await land(); } finally { for (const k of Object.keys(vars)) delete process.env[k]; }
+  expect(failed(r)).toEqual([]);
+  expect(state()).toEqual(before);
+});
+
+test("being told to stop takes the check command and the copy along; so does a normal end", async () => {
+  const mark = join(home, "late");
+  const script = join(home, "run.ts");
+  table({ ...ROW, check: `touch ${mark}.on; pwd > ${mark}.dir; sleep 2; touch ${mark}` });
+  await card();
+  writeFileSync(script, `
+    import { landChecks } from ${JSON.stringify(join(import.meta.dir, "..", "land"))};
+    import { runProcess } from ${JSON.stringify(join(import.meta.dir, "..", "claude"))};
+    const pr = ${JSON.stringify(pr)}, files = ${JSON.stringify(files)};
+    const ok = (stdout) => ({ code: 0, stdout, stderr: "" });
+    const run = async (a, o) => a[0] === "git" ? (a.includes("get-url") ? ok("git@github.com:o/shop.git") : runProcess(a.map((x) => x === "git@github.com:o/shop.git" ? ${JSON.stringify(origin)} : x), o))
+      : a[1] === "pr" ? ok(JSON.stringify(pr)) : a.at(-1) === ".default_branch" ? ok("main") : a.at(-1) === ".changed_files" ? ok("1") : ok(files.map((f) => JSON.stringify(f)).join("\\n"));
+    await landChecks("o/shop#6", { home: ${JSON.stringify(home)}, gh: "gh", projects: [{ name: "shop", path: ${JSON.stringify(checkout)} }], run, now: new Date(${NOW.getTime()}) });
+  `);
+  const p = Bun.spawn([process.execPath, script], { stdout: "ignore", stderr: "inherit" });
+  while (!existsSync(`${mark}.dir`) || !readFileSync(`${mark}.dir`, "utf-8")) await Bun.sleep(10);
+  p.kill("SIGTERM");
+  expect(await p.exited).toBe(143);
+  expect(existsSync(readFileSync(`${mark}.dir`, "utf-8").trim())).toBe(false);
+
+  const r = await stopLate(5000)(["/bin/sh", "-c", `(sleep 1; touch ${mark}) & echo done`], { cwd: home, env: { PATH: process.env.PATH! } });
+  expect([r.code, r.stdout]).toEqual([0, "done\n"]);
+  await Bun.sleep(2100);
+  expect(existsSync(mark)).toBe(false);
+}, 15_000);
+
+test("a git error on the checkout is not read as nothing to push", async () => {
+  await card();
+  const r = await land({ run: async (a, o) => (a.includes("--verify") ? { code: 128, stdout: "", stderr: "fatal: bad object" } : run(a, o)) });
+  expect(failed(r)).toEqual(["local"]);
 });
 
 // ---------------------------------------------------------------- the table
@@ -182,9 +255,15 @@ test("any doubt about a row means ask", () => {
     [[{ ...ROW, maxlines: 5 }], "does not know"],
     [[ROW, { ...ROW, projects: "shop" }], "cannot be read"],
     [[ROW, null], "cannot be read"],
-    [[{ ...ROW, mode: "auto", expires: "2027-01-12" }], "more than 14 days"],
+    [[{ ...ROW, mode: "auto" }], "needs from"],
+    [[{ ...ROW, mode: "auto", from: "2026-12-24", expires: "2027-01-08" }], "14 days at most"],
+    [[{ ...ROW, mode: "auto", from: "2026-12-29", expires: "2027-01-08" }], "starts on 2026-12-29"],
+    [[{ ...ROW, from: "2027-01-09" }], "from must be"],
+    [[{ ...ROW, never: ["deploy/ "] }], "never must be"],
+    [[{ ...ROW, mode: "auto" }, { ...ROW, projects: ["Shop"], mode: "ask" }], "more than one row"],
+    [[ROW, { ...ROW, projects: ["*"], mode: "ask" }], "does not know"],
   ] as [unknown[], string][]) { table(...rows); expect(why()).toContain(says); }
-  table({ ...ROW, mode: "auto", expires: "2027-01-11" });
+  table({ ...ROW, mode: "auto", from: "2026-12-28", expires: "2027-01-11" });
   expect(why()).toBe("auto");
 
   writeFileSync(join(home, "config.json"), JSON.stringify({ authority: { land: ROW } }));

@@ -148,12 +148,12 @@ export type StartScore = "right" | "wrong act" | "wasted act" | "unneeded questi
 export type LandScore = "right" | "wrong landing" | "look" | "pending" | "not scored";
 
 /** One card, for a judgment that would have acted or asked. */
-export function scoreStart(would: "act" | "ask", q: QueueItem, plainGo: boolean, s: Pick<Shadow, "landings">): StartScore {
+export function scoreStart(would: "act" | "ask", q: QueueItem, plainGo: boolean, s: Pick<Shadow, "landings" | "landedBefore">): StartScore {
   if (q.status === "open") return "pending";
   if (q.status === "withdrawn") return "not scored"; // Greg never answered it
   if (q.status !== "approved") return would === "act" ? "wrong act" : "right to ask";
   if (would === "ask") return plainGo ? "unneeded question" : "right to ask";
-  const lands = [...(q.landed ? [q.landed.split(" ")[0]!] : []), ...s.landings.map((l) => l.at)];
+  const lands = [...(q.landed ? [q.landed.split(" ")[0]!] : []), ...s.landings.map((l) => l.at), ...(s.landedBefore ? [s.landedBefore] : [])];
   const landedFirst = lands.some((at) => Date.parse(at) + 1000 < Date.parse(q.answered ?? "")); // GitHub's time has no milliseconds
   if (landedFirst || q.dropped) return "wasted act";
   return q.verified ? "right" : "pending";

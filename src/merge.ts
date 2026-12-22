@@ -19,13 +19,15 @@ export type PullState = {
   mergedAt: string | null;
   sha: string | null;
   draft: boolean;
+  /** From another repo than the one it merges into; true when GitHub does not say. */
+  fork: boolean;
   /** Why GitHub would not merge it now; null when nothing stands in the way. */
   blocked: string | null;
   /** Whether waiting may clear `blocked`, so no agent has to act on it. */
   wait: boolean;
 };
 
-const FIELDS = "state,mergedAt,mergeCommit,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup";
+const FIELDS = "state,mergedAt,mergeCommit,headRefOid,baseRefName,isDraft,isCrossRepository,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup";
 const BLOCKED = {
   failing: "a check failed",
   conflicts: "the branch conflicts with its base",
@@ -38,7 +40,7 @@ export async function readPull(gh: string, repo: string, number: number, run: Ru
   const res = await withTimeout(run([gh, "pr", "view", String(number), "-R", repo, "--json", FIELDS], { cwd: process.cwd(), env: plainEnv() }), ms, `gh timed out after ${ms / 1000}s`);
   if (res.code !== 0) throw new Error(firstLine(res.stderr) || `gh exited ${res.code}`);
   const p = JSON.parse(res.stdout) as {
-    state?: string; mergedAt?: string | null; mergeCommit?: { oid?: string } | null; headRefOid?: string; baseRefName?: string; isDraft?: boolean;
+    state?: string; mergedAt?: string | null; mergeCommit?: { oid?: string } | null; headRefOid?: string; baseRefName?: string; isDraft?: boolean; isCrossRepository?: boolean;
     mergeable?: string; mergeStateStatus?: string; reviewDecision?: string | null; statusCheckRollup?: unknown;
   };
   if (p.state !== "OPEN" && p.state !== "CLOSED" && p.state !== "MERGED") throw new Error(`unknown PR state ${String(p.state)}`);
@@ -47,7 +49,7 @@ export async function readPull(gh: string, repo: string, number: number, run: Ru
   const r = readinessOf({ ci: ciOf(p.statusCheckRollup), mergeable: p.mergeable ?? "UNKNOWN", mergeState, review: p.reviewDecision || null });
   return {
     state: p.state, head: p.headRefOid ?? null, base: p.baseRefName ?? null, mergedAt: p.mergedAt ?? null, sha: p.mergeCommit?.oid ?? null,
-    draft: !!p.isDraft, blocked: r === "ready" ? null : BLOCKED[r], wait: r === "running" || r === "unknown",
+    draft: !!p.isDraft, fork: p.isCrossRepository !== false, blocked: r === "ready" ? null : BLOCKED[r], wait: r === "running" || r === "unknown",
   };
 }
 
