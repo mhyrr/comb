@@ -13,17 +13,64 @@
  * Never put the token in an error, a log line or a return value.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { resolveCombHome } from "./paths";
+
 /**
- * Claude Code versions whose inbox comb has checked end to end. A session on
- * any other version gets the relay. Add a version only after sending to a
- * throwaway session on it and reading the turn back.
+ * Claude Code versions whose inbox comb has checked end to end, as shipped.
+ * This machine adds its own with `comb inbox verify` (testedFile). A session
+ * on any other version gets the relay.
  */
 export const TESTED_VERSIONS: readonly string[] = ["2.1.332"];
+
+const VERSION_RE = /^\d+\.\d+\.\d+$/;
+
+/** The versions `comb inbox verify` passed on this machine (TK-016). */
+export function testedFile(home: string = resolveCombHome()): string {
+  return join(home, "inbox-tested.json");
+}
+
+type Verified = { [version: string]: { verifiedAt: string } };
+
+/** A missing or damaged file trusts nothing, so the relay is used. */
+async function readVerified(home?: string): Promise<Verified> {
+  try {
+    const parsed = JSON.parse(await readFile(testedFile(home), "utf-8")) as { versions?: unknown } | null;
+    const versions = parsed?.versions;
+    if (!versions || typeof versions !== "object" || Array.isArray(versions)) return {};
+    return Object.fromEntries(Object.entries(versions as Verified).filter(([v]) => VERSION_RE.test(v)));
+  } catch {
+    return {}; // intentional: see above
+  }
+}
+
+async function writeVerified(versions: Verified, home?: string): Promise<void> {
+  const path = testedFile(home);
+  await mkdir(join(path, ".."), { recursive: true });
+  await writeFile(`${path}.tmp`, JSON.stringify({ versions }, null, 2) + "\n", "utf-8");
+  await rename(`${path}.tmp`, path);
+}
+
+/** Every version comb may write to: the shipped ones and this machine's. */
+export async function testedVersions(home?: string): Promise<string[]> {
+  return [...new Set([...TESTED_VERSIONS, ...Object.keys(await readVerified(home))])];
+}
+
+/** Trusts `version` on this machine. Only a byte-for-byte pass may call it. */
+export async function trustVersion(version: string, home?: string, now = new Date()): Promise<void> {
+  if (!VERSION_RE.test(version)) throw new Error(`"${version}" is not a Claude Code version`);
+  await writeVerified({ ...(await readVerified(home)), [version]: { verifiedAt: now.toISOString() } }, home);
+}
+
+/** Forgets a version this machine passed before, because its bytes no longer match. */
+export async function distrustVersion(version: string, home?: string): Promise<void> {
+  const { [version]: gone, ...rest } = await readVerified(home);
+  if (gone) await writeVerified(rest, home);
+}
 
 /** What the sender declares about itself. comb's page and agents are not bypass-mode senders. */
 const FROM = `from-name="comb" from-mode="prompting"`;
@@ -40,6 +87,10 @@ export type InboxDeps = {
   uid?: number;
   /** How long a write may take. */
   timeoutMs?: number;
+  /** comb's folder, which holds this machine's tested versions. Default: COMB_HOME, else ~/.comb. */
+  combHome?: string;
+  /** Write to an untested version. Only `comb inbox verify` sets it, for its own throwaway session. Every other guard stays. */
+  anyVersion?: boolean;
 };
 
 /** comb did not write to the inbox. The message was not sent; the relay can still send it. */
@@ -71,7 +122,7 @@ async function psStart(pid: number): Promise<string | null> {
   return (await proc.exited) === 0 && out ? out : null;
 }
 
-type Inbox = { sock: string; token: string };
+type Inbox = { sock: string; token: string; version: string };
 
 /**
  * Finds the inbox of the live session `target` and checks it is safe to
@@ -90,7 +141,7 @@ export async function findInbox(target: { pid: number; sessionId: string }, deps
   }
   if (rec.sessionId !== target.sessionId) throw new InboxRefused(`pid ${pid} is now another session`);
   if (rec.peerProtocol !== 1) throw new InboxRefused(`peer protocol ${String(rec.peerProtocol)} is not 1`);
-  if (typeof rec.version !== "string" || !TESTED_VERSIONS.includes(rec.version)) {
+  if (typeof rec.version !== "string" || !(deps.anyVersion || (await testedVersions(deps.combHome)).includes(rec.version))) {
     throw new InboxRefused(`Claude Code ${String(rec.version)} is not a version comb has tested`);
   }
   const sock = rec.messagingSocketPath;
@@ -116,12 +167,21 @@ export async function findInbox(target: { pid: number; sessionId: string }, deps
   }
   if (typeof key.peerToken !== "string" || !/^[0-9a-f]{32}$/.test(key.peerToken)) throw new InboxRefused("the inbox key is not in a known format");
   if (typeof key.procStart === "string" && squash(key.procStart) !== started) throw new InboxRefused("the inbox key belongs to an earlier process");
-  return { sock, token: key.peerToken };
+  return { sock, token: key.peerToken, version: rec.version };
 }
 
 /** The message as the session records it: text inside the peer envelope, unchanged. */
 export function envelope(text: string): string {
   return `<${TAG} ${FROM}>\n${text}\n</${TAG}>`;
+}
+
+/**
+ * The text inside the envelope a session recorded, or null when `content`
+ * holds no envelope. The session adds its own attributes to the tag; the text
+ * is everything between the tag's line breaks, untrimmed.
+ */
+export function unwrap(content: string): string | null {
+  return content.match(new RegExp(`<${TAG}\\b[^>]*>\\n([\\s\\S]*)\\n</${TAG}>`))?.[1] ?? null;
 }
 
 /** The bytes written to the socket: the auth line, then the message, one line each. */
@@ -162,9 +222,10 @@ export function writeInbox(sock: string, frame: string, timeoutMs = 5_000): Prom
   });
 }
 
-/** Writes `text` to the session's inbox, or throws InboxRefused without writing. */
-export async function sendToInbox(target: { pid: number; sessionId: string }, text: string, deps: InboxDeps = {}): Promise<void> {
+/** Writes `text` to the session's inbox, or throws InboxRefused without writing. Returns the session's Claude Code version. */
+export async function sendToInbox(target: { pid: number; sessionId: string }, text: string, deps: InboxDeps = {}): Promise<string> {
   if (!text) throw new InboxRefused("the message is empty");
-  const { sock, token } = await findInbox(target, deps);
+  const { sock, token, version } = await findInbox(target, deps);
   await writeInbox(sock, inboxFrame(token, text), deps.timeoutMs);
+  return version;
 }

@@ -116,6 +116,7 @@ comb start docs-search --cwd ~/work/docs-site --worktree \
   --charter "Add client-side search. Done means: any page found by title or heading."
 comb list                                   # the roster
 comb send docs-search "Also index the API reference."
+comb inbox verify                           # after a Claude Code update: messages arrive exactly as sent
 claude attach docs-search                   # watch it in the terminal
 comb start maya --fresh                     # after a comb upgrade: a new conversation
 ```

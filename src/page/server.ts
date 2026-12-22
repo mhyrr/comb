@@ -33,6 +33,7 @@ import { formatFollow, runFollow } from "../follow";
 import { findGhBin, forPage, PullWatch } from "../github";
 import { detectHive, HiveClient, hiveProjectPaths, listHiveProjects, type HiveSetup, type Ticket } from "../hive";
 import { resolveCombHome } from "../paths";
+import { noticeVersion } from "../inboxverify";
 import { formatMorning, formatNightly, NIGHTLY_FROM, runMorning, runNightly } from "../nightly";
 import { isModel, MODELS } from "../models";
 import { answerModel, listItems, readItem, recordAnswer } from "../queue";
@@ -66,6 +67,8 @@ export type PageOpts = {
   nightlyMs?: number;
   /** How often to follow approved work to its outcome. Off when unset, as in tests. */
   followMs?: number;
+  /** Look for a new Claude Code version on start and at this interval, and file one card for it (TK-016). Off when unset. */
+  versionMs?: number;
   /** Where the usage panel reads each harness's files. The real home's when omitted. */
   usageRoots?: Roots;
   /** Claude Code's settings.json, read only, to warn when comb's status-line tee is gone (D28). The real one when omitted. */
@@ -191,6 +194,16 @@ export function startPage(opts: PageOpts = {}) {
     };
     void follow();
     followTimer = setInterval(follow, opts.followMs);
+  }
+
+  // --- a new Claude Code version, into the queue (TK-016); with or without hive ---
+  let versionTimer: ReturnType<typeof setInterval> | null = null;
+  if (opts.versionMs) {
+    const look = () => noticeVersion({ home, claudeBin: claude, run })
+      .then((n) => { if (n.filed) console.log(`${new Date().toISOString()} Claude Code ${n.version} is new; filed ${n.filed}`); })
+      .catch((err) => console.error("comb page: the Claude Code version check failed:", err));
+    void look();
+    versionTimer = setInterval(look, opts.versionMs);
   }
 
   function eventStream(onStart: (send: (event: string, data: unknown) => void) => () => void): Response {
@@ -543,6 +556,7 @@ export function startPage(opts: PageOpts = {}) {
       if (nightlyTimer) clearInterval(nightlyTimer);
       if (followTimer) clearInterval(followTimer);
       if (pullsTimer) clearInterval(pullsTimer);
+      if (versionTimer) clearInterval(versionTimer);
       server.stop(true);
       await hive.close();
     },
