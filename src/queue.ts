@@ -6,7 +6,7 @@
  * Each item is a folder Greg can read: ~/.comb/queue/<id>/item.md, a block of
  * `key: value` lines between --- fences, then the agent's case in Markdown.
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -72,11 +72,32 @@ export type QueueItem = {
   withdrawnBy: string | null;
   /** Why, in one line. */
   withdrawnWhy: string | null;
+  /** What the work produced: a PR as `owner/repo#12`, else a commit or a report path. */
+  result: string | null;
+  /** Who recorded the result. That agent cannot also verify it. */
+  resultBy: string | null;
+  /** When the result's PR merged, and the commit: "<iso> <sha>". Written by the sweep (follow.ts). */
+  landed: string | null;
+  /** "<iso> <agent>: <the check that was run>", by an agent that did not record the result. */
+  verified: string | null;
+  /** "<iso> <agent>: <why it will not finish>". */
+  dropped: string | null;
+  /** What should be true later, how to test it, and the day to test it (YYYY-MM-DD). All three or none. */
+  claim: string | null;
+  check: string | null;
+  due: string | null;
+  /** "<iso> <agent>: <what the check showed>". */
+  outcome: string | null;
+  /** When the card last moved after its answer. Null on cards from before comb followed them, which stay unfollowed. */
+  moved: string | null;
+  /** What the sweep already told Maya about this card (follow.ts), space separated. */
+  told: string | null;
   /** The agent's case: why, its recommendation, the evidence. Markdown. */
   body: string;
 };
 
-const FIELDS = ["id", "kind", "from", "title", "action", "changes", "onNo", "onRedirect", "project", "ticket", "model", "modelWhy", "status", "created", "answered", "note", "hiveSync", "withdrawn", "withdrawnBy", "withdrawnWhy"] as const;
+const FIELDS = ["id", "kind", "from", "title", "action", "changes", "onNo", "onRedirect", "project", "ticket", "model", "modelWhy", "status", "created", "answered", "note", "hiveSync", "withdrawn", "withdrawnBy", "withdrawnWhy",
+  "result", "resultBy", "landed", "verified", "dropped", "claim", "check", "due", "outcome", "moved", "told"] as const;
 export { picksModel };
 
 /**
@@ -124,6 +145,17 @@ export function parseItem(text: string): QueueItem {
     withdrawn: orNull(f.withdrawn),
     withdrawnBy: orNull(f.withdrawnBy),
     withdrawnWhy: orNull(f.withdrawnWhy),
+    result: orNull(f.result),
+    resultBy: orNull(f.resultBy),
+    landed: orNull(f.landed),
+    verified: orNull(f.verified),
+    dropped: orNull(f.dropped),
+    claim: orNull(f.claim),
+    check: orNull(f.check),
+    due: orNull(f.due),
+    outcome: orNull(f.outcome),
+    moved: orNull(f.moved),
+    told: orNull(f.told),
     body: m[2]!.trim(),
   };
 }
@@ -149,6 +181,12 @@ export type NewItem = {
   onRedirect?: string | null;
   /** What changes for Greg on go, in plain words (D31). Required for a proposal. */
   changes?: string | null;
+  /** The PR, commit or report this card is about, when the work already exists. */
+  result?: string | null;
+  /** What should be true later, how to test it, and when (YYYY-MM-DD). All three or none. */
+  claim?: string | null;
+  check?: string | null;
+  due?: string | null;
 };
 
 /** The refusal a proposal without `changes` gets (D31): what to write, with one good example. */
@@ -170,6 +208,10 @@ export async function addItem(n: NewItem, home?: string, now = new Date()): Prom
   if (model && (n.kind === "decision" || n.kind === "blocker")) {
     throw new UsageError(`A ${n.kind} starts no work, so it takes no model. Leave model off.`);
   }
+  const bet = [n.claim, n.check, n.due].map((v) => (v ? oneLine(v) || null : null));
+  if (bet.some(Boolean) && !bet.every(Boolean)) throw new UsageError("claim, check and due go together: what should be true, how to test it, and the day to test it.");
+  if (bet[2] && !isDay(bet[2])) throw new UsageError("due must be a day, YYYY-MM-DD.");
+  const result = n.result ? normalResult(n.result) : null;
   const { queueDir } = getCombPaths(home);
   const stamp = now.toISOString().slice(0, 10);
   let id = `${stamp}-${slug(n.title)}`;
@@ -195,6 +237,17 @@ export async function addItem(n: NewItem, home?: string, now = new Date()): Prom
     withdrawn: null,
     withdrawnBy: null,
     withdrawnWhy: null,
+    result,
+    resultBy: result ? n.from : null,
+    landed: null,
+    verified: null,
+    dropped: null,
+    claim: bet[0]!,
+    check: bet[1]!,
+    due: bet[2]!,
+    outcome: null,
+    moved: result ? now.toISOString() : null,
+    told: null,
     body: n.body?.trim() ?? "",
   };
   await mkdir(join(queueDir, id, "evidence"), { recursive: true });
@@ -241,15 +294,97 @@ export async function readItem(id: string, home?: string): Promise<QueueItem> {
 export async function withdrawItem(id: string, reason: string, by: string, home?: string, now = new Date()): Promise<QueueItem> {
   const why = oneLine(reason);
   if (!why) throw new UsageError("Give the reason it is withdrawn, in one line.");
-  const item = await readItem(id, home);
-  if (item.status === "withdrawn") throw new UsageError(`Already withdrawn: ${item.withdrawnWhy ?? "no reason recorded"}.`);
-  if (item.status !== "open") throw new UsageError(`Greg already answered it (${item.status}), so it stays.`);
-  item.status = "withdrawn";
-  item.withdrawn = now.toISOString();
-  item.withdrawnBy = oneLine(by) || "unknown";
-  item.withdrawnWhy = why.slice(0, 300);
-  await writeFile(join(getCombPaths(home).queueDir, id, "item.md"), serializeItem(item), "utf-8");
+  return patchItem(id, (item) => {
+    if (item.status === "withdrawn") throw new UsageError(`Already withdrawn: ${item.withdrawnWhy ?? "no reason recorded"}.`);
+    if (item.status !== "open") throw new UsageError(`Greg already answered it (${item.status}), so it stays.`);
+    item.status = "withdrawn";
+    item.withdrawn = now.toISOString();
+    item.withdrawnBy = oneLine(by) || "unknown";
+    item.withdrawnWhy = why.slice(0, 300);
+    item.moved = null; // nobody approved it, so there is no work to follow
+  }, home);
+}
+
+/** `owner/repo#12` from that form or from any link into a GitHub PR; null for anything else. */
+export function pullRef(s: string): { repo: string; number: number; ref: string } | null {
+  const m = s.trim().match(/^(?:PR\s+)?([\w.-]+\/[\w.-]+)#(\d+)$/i) ?? s.trim().match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#]\S*)?$/i);
+  return m ? { repo: m[1]!, number: Number(m[2]), ref: `${m[1]}#${m[2]}` } : null;
+}
+
+/** A PR is stored in one form. One buried in other text is refused, or comb would take the card for plain work and never watch the PR. */
+function normalResult(s: string): string | null {
+  const pr = pullRef(s);
+  if (pr) return pr.ref;
+  if (/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|(?:^|\s)[\w.-]+\/[\w.-]+#\d+/i.test(s)) throw new UsageError("Give the PR alone, as owner/repo#12 or its link, with no other text.");
+  return oneLine(s).slice(0, 300) || null;
+}
+const isDay = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
+
+/**
+ * Whether comb still follows this card's work: Greg said go (or redirected),
+ * or its PR merged first, and nobody has checked it or dropped it. A decision or a
+ * blocker is followed only once it has a result.
+ */
+export function isUnfinished(q: QueueItem): boolean {
+  if (!q.moved || q.verified || q.dropped) return false;
+  if (q.status === "withdrawn") return true; // its PR merged before Greg answered, or a result came later
+  if (q.status !== "approved" && q.status !== "redirected") return false;
+  return q.kind === "proposal" || q.kind === "review" || q.result !== null;
+}
+
+/**
+ * Re-reads a card, changes it and writes it, with no await in between, so a
+ * slow caller never writes back an old copy. The rename means nobody reads half
+ * a card. There is no lock: two processes in the same instant can still collide.
+ */
+export async function patchItem(id: string, change: (q: QueueItem) => void, home?: string): Promise<QueueItem> {
+  await readItem(id, home); // checks the id and that the card exists
+  const path = join(getCombPaths(home).queueDir, id, "item.md");
+  const item = parseItem(readFileSync(path, "utf-8"));
+  change(item);
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, serializeItem(item), "utf-8");
+  renameSync(tmp, path);
   return item;
+}
+
+/** News about the work clears what Maya was told about it. The card's own check is separate, and is told once. */
+export const newsClears = (told: string | null) => ((told ?? "").split(" ").includes("due") ? "due" : null);
+
+export type CardUpdate = { result?: string; verified?: string; dropped?: string; outcome?: string };
+
+/** An agent reports on a card's work: what it produced, that it was checked, why it stops, or what the later check showed. */
+export async function updateItem(id: string, u: CardUpdate, by: string, home?: string, now = new Date()): Promise<QueueItem> {
+  const given = (["result", "verified", "dropped", "outcome"] as const).filter((k) => u[k] !== undefined);
+  if (given.length !== 1) throw new UsageError("Give exactly one of result, verified, dropped or outcome.");
+  const text = oneLine(u[given[0]!]!).slice(0, 300);
+  if (!text) throw new UsageError(`Say something in ${given[0]}.`);
+  const who = oneLine(by) || "unknown";
+  const stamped = `${now.toISOString()} ${who}: ${text}`;
+  return patchItem(id, (q) => {
+    if (q.status === "declined") throw new UsageError("Greg said not now to this card, so there is no work to report.");
+    if (u.outcome !== undefined) {
+      if (!q.due) throw new UsageError("This card has no claim to check, so it takes no outcome.");
+      q.outcome = stamped;
+      return;
+    }
+    if (u.result !== undefined) {
+      q.result = normalResult(u.result);
+      q.resultBy = who;
+      q.landed = q.verified = q.dropped = null;
+    } else if (u.verified !== undefined) {
+      if (!q.result) throw new UsageError("Record the result first: there is nothing to check yet.");
+      if (who === "unknown") throw new UsageError("comb cannot tell who you are, so it cannot record you as the one who checked this.");
+      if (q.resultBy === who) throw new UsageError(`${who} recorded this result, so another agent must check it.`);
+      if (pullRef(q.result) && !q.landed) throw new UsageError(`${q.result} has not merged yet, as far as comb has seen. Check it after it lands.`);
+      q.verified = stamped;
+    } else {
+      if (q.status === "open") throw new UsageError("Greg has not answered this card. Use queue_withdraw.");
+      q.dropped = stamped;
+    }
+    q.moved = now.toISOString();
+    q.told = newsClears(q.told);
+  }, home);
 }
 
 /**
@@ -260,12 +395,19 @@ export function answerMessage(item: QueueItem, answer: Answer, note: string | nu
   const ref = `your ${item.kind} "${item.title}" (queue item ${item.id})`;
   if (answer === "go") {
     const run = model ? `\n\nRun the work on ${model}: pass model "${model}" to agent_start.` : "";
-    return `Greg approved ${ref}. Go${model ? ` (model: ${model})` : ""}: ${item.action}${run}${note ? `\n\nHis note: ${note}` : ""}`;
+    return `Greg approved ${ref}. Go${model ? ` (model: ${model})` : ""}: ${item.action}${run}${note ? `\n\nHis note: ${note}` : ""}${followUp(item)}`;
   }
   if (answer === "no") {
     return `Greg said not now to ${ref}. Do not do it.${note ? `\n\nHis reason: ${note}` : ""}`;
   }
-  return `Greg redirected ${ref}. Do this instead: ${note}`;
+  return `Greg redirected ${ref}. Do this instead: ${note}${followUp(item)}`;
+}
+
+/** What closes the card. A decision or a blocker starts no work, so it asks for nothing. */
+function followUp(item: QueueItem): string {
+  if (item.kind !== "proposal" && item.kind !== "review") return "";
+  return `\n\nThe card stays open under "Approved, not finished" until its result is checked. Record the result on ${item.id} with queue_update ` +
+    "(a PR, a commit or a report); an agent that did not do the work then records the check. If it will not finish, record why.";
 }
 
 /** Where a precedent goes in hive memory, and through what. Null when hive is off (D24). */
@@ -289,17 +431,21 @@ export async function recordAnswer(
   id: string, answer: Answer, note: string | null, home?: string, now = new Date(), model: string | null = null,
   hive: PrecedentSink | null = null,
 ): Promise<QueueItem> {
-  const item = await readItem(id, home);
-  // A withdrawal is not an answer: Greg's answer, if it raced the sweep, still counts and replaces it.
-  if (item.status !== "open" && item.status !== "withdrawn") throw new UsageError(`Already answered (${item.status}).`);
-  item.withdrawn = item.withdrawnBy = item.withdrawnWhy = null;
   const paths = getCombPaths(home);
-  const proposedModel = item.model;
-  item.status = answer === "go" ? "approved" : answer === "no" ? "declined" : "redirected";
-  item.answered = now.toISOString();
-  item.note = note?.trim() || null;
-  if (answer === "go" && model) item.model = model;
-  await writeFile(join(paths.queueDir, id, "item.md"), serializeItem(item), "utf-8");
+  let proposedModel: string | null = null;
+  const item = await patchItem(id, (q) => {
+    // A withdrawal is not an answer: Greg's answer, if it raced the sweep, still counts and replaces it.
+    if (q.status !== "open" && q.status !== "withdrawn") throw new UsageError(`Already answered (${q.status}).`);
+    q.withdrawn = q.withdrawnBy = q.withdrawnWhy = null;
+    proposedModel = q.model;
+    q.status = answer === "go" ? "approved" : answer === "no" ? "declined" : "redirected";
+    q.answered = now.toISOString();
+    q.moved = q.answered;
+    q.told = newsClears(q.told);
+    if (answer === "redirect") q.verified = null; // a check of the old work says nothing about the new
+    q.note = note?.trim() || null;
+    if (answer === "go" && model) q.model = model;
+  }, home);
   await mkdir(paths.precedentsDir, { recursive: true });
   const precedent = [
     `# ${item.title}`,
@@ -415,7 +561,8 @@ export async function syncPrecedent(item: QueueItem, hive: PrecedentSink, home?:
     ? `- Hive memory: queued as a decision in ${result.project} at ${at}`
     : `- Hive memory: not synced at ${at} (${result.error}). Retry: comb precedents sync`;
   try {
-    await writeFile(join(paths.queueDir, item.id, "item.md"), serializeItem(item), "utf-8");
+    const sync = item.hiveSync;
+    await patchItem(item.id, (q) => { q.hiveSync = sync; }, home); // hive may have taken 20 s; the card may have moved on
     const file = join(paths.precedentsDir, `${item.id}.md`);
     const text = existsSync(file) ? await readFile(file, "utf-8") : "";
     const next = SYNC_LINE.test(text) ? text.replace(SYNC_LINE, line) : `${text.replace(/\n*$/, "\n")}${line}\n`;

@@ -12,7 +12,7 @@ import { formatAgentList, GREG, listAgents, retypedNote, sendToAgent, startAgent
 import { human, readCombConfig } from "./config";
 import { findClaudeBin, listLiveSessions } from "./claude";
 import { MODELS } from "./models";
-import { addItem, withdrawItem } from "./queue";
+import { addItem, updateItem, withdrawItem } from "./queue";
 
 /**
  * Who is calling: the agent this server was started for, or else the Claude
@@ -40,7 +40,7 @@ const server = new McpServer(
       "comb runs agents: background sessions, one job each, with a workspace under ~/.comb/agents/<name>/. " +
       "agent_list is the roster. agent_send messages any agent or session and works whether it is working or asleep. " +
       `agent_start makes a new agent. queue_add puts a proposal, decision, review or blocker in front of ${who.name}; ` +
-      "queue_withdraw takes one back when its work is done or taken elsewhere.",
+      "queue_withdraw takes one back when its work is done or taken elsewhere; queue_update reports what approved work produced.",
   },
 );
 
@@ -120,11 +120,15 @@ server.registerTool("queue_add", {
     on_redirect: z.string().optional().describe(
       "The redirect you expect, if there is an obvious one: 'Say Redis and I ship Redis instead.' Omit it otherwise.",
     ),
+    result: z.string().optional().describe("When the work already exists (always on a review): its PR link or owner/repo#12, else the commit or report path. comb follows a PR until it merges."),
+    claim: z.string().optional().describe("With check and due: what should be true later if this was worth doing. Only when there is an honest check; leave all three out otherwise."),
+    check: z.string().optional().describe("With claim: the command or measurement that tests it, and the result that means yes."),
+    due: z.string().optional().describe("With claim: the day to run the check, YYYY-MM-DD."),
   },
-}, async ({ kind, title, action, changes, why, project, ticket, model, model_why, on_no, on_redirect }) => {
+}, async ({ kind, title, action, changes, why, project, ticket, model, model_why, on_no, on_redirect, result, claim, check, due }) => {
   try {
     const from = (await caller()) ?? "unknown";
-    const item = await addItem({ kind, from, title, action, changes, body: why, project, ticket, model, modelWhy: model_why, onNo: on_no, onRedirect: on_redirect });
+    const item = await addItem({ kind, from, title, action, changes, body: why, project, ticket, model, modelWhy: model_why, onNo: on_no, onRedirect: on_redirect, result, claim, check, due });
     return { content: [{ type: "text" as const, text: `Filed ${item.id}. The answer will come to "${from}" as a message.` }] };
   } catch (err) {
     return fail(err);
@@ -146,6 +150,27 @@ server.registerTool("queue_withdraw", {
     const from = (await caller()) ?? "unknown";
     const item = await withdrawItem(id, reason, from);
     return { content: [{ type: "text" as const, text: `Withdrew ${item.id}: ${item.withdrawnWhy}` }] };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+server.registerTool("queue_update", {
+  description:
+    `Report on the work behind a queue card, so approved work is never lost. Give exactly one of: result (what it produced), ` +
+    "verified (you checked that it works, and you did not record the result), dropped (it will not finish, and why), or " +
+    "outcome (what the card's later check showed). The card stays under \"Approved, not finished\" until it is verified or dropped.",
+  inputSchema: {
+    id: z.string().describe("The queue item id."),
+    result: z.string().optional().describe("A PR link or owner/repo#12, else the commit or report path."),
+    verified: z.string().optional().describe("The check you ran and what it showed, in one line. A PR must have merged first."),
+    dropped: z.string().optional().describe("Why it will not finish, in one line."),
+    outcome: z.string().optional().describe("What the card's check showed on its due day, in one line."),
+  },
+}, async ({ id, ...update }) => {
+  try {
+    const item = await updateItem(id, update, (await caller()) ?? "unknown");
+    return { content: [{ type: "text" as const, text: `Updated ${item.id}.` }] };
   } catch (err) {
     return fail(err);
   }

@@ -8,10 +8,10 @@ import { open, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { agentDir, GREG, readAgentSession, type AgentSession } from "../agents";
-import { isBusy, isEnded, type LiveSession } from "../claude";
+import { isBusy, isEnded, isScripted, type LiveSession } from "../claude";
 import { DEFAULT_FOLD_AFTER_HOURS, readCombConfig, userLabel, type UserLabel } from "../config";
 import { projectForDir } from "../hive";
-import { listItems, type QueueItem } from "../queue";
+import { closedAt, isUnfinished, listItems, type QueueItem } from "../queue";
 import { parseLines, settle, transcriptPath, type FeedEvent } from "../transcript";
 
 export type Activity = "working" | "waiting" | "asleep";
@@ -78,6 +78,8 @@ export type Snapshot = {
   others: SessionNode[];
   /** Open queue items, then ones answered in the last day. */
   queue: QueueItem[];
+  /** Approved work nobody has checked or dropped yet, the longest unmoved first. */
+  unfinished: QueueItem[];
   error: string | null;
 };
 
@@ -148,6 +150,8 @@ export async function buildSnapshot(opts: BuildOpts): Promise<Snapshot> {
     // An older session that shares an agent's name is that agent's past.
     if (row.kind === "background" && names.includes(row.name)) continue;
     const kind = row.kind === "interactive" ? "interactive" : "background";
+    // A script's `claude -p` runs are nobody's sessions; dozens at once would bury the user's own.
+    if (kind === "interactive" && isScripted(row, opts.claudeHome)) continue;
     const tail = await tailNow(transcriptPath(row.cwd, row.sessionId, opts.claudeHome), kind === "interactive" ? GREG : "comb", row.cwd);
     const recent = label(tail);
     const node: SessionNode = {
@@ -172,14 +176,17 @@ export async function buildSnapshot(opts: BuildOpts): Promise<Snapshot> {
   mine.sort(recent);
   others.sort(recent);
 
-  const queue = await listItems(home).catch(() => []);
+  const cards = await listItems(home, Infinity).catch(() => []);
+  const queue = cards.filter((q) => q.status === "open" || now - Date.parse(closedAt(q) ?? "") < DAY_MS);
+  const unfinished = cards.filter(isUnfinished).sort((a, b) => (a.moved ?? "").localeCompare(b.moved ?? ""));
   return {
     at: new Date().toISOString(), user, hive: opts.hive ?? false, defaultModel: config.defaultModel,
-    agents, mine, others, queue, error: opts.liveError ?? null,
+    agents, mine, others, queue, unfinished, error: opts.liveError ?? null,
   };
 }
 
 const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
 /**
  * How long a finished agent or Greg's idle session stays in the main list

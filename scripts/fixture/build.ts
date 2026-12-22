@@ -367,6 +367,20 @@ item(`${day(8)}-start-acme-api-tk-51-rotate-api-keys`, {
   put(join(COMB, "queue", id, "item.md"), `---\n${head}\n---\n\nhive's nightly Act watch picked this ticket.\n`);
 }
 
+// Approved work comb still follows (D34): one merged and unchecked, one with an open PR, one just started.
+for (const [mins, title, result, landed] of [
+  [3100, "Start billing-ui TK-7: Invoice table sorts by due date", "acme/billing-ui#31", `${ago(500)} 4be1c02`],
+  [1700, "Start docs-site TK-9: Fix the broken code samples", "acme/docs-site#58", ""],
+  [1500, "Start acme-api TK-38: Log slow queries", "", ""],
+] as const) {
+  const id = `${day(mins)}-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40)}`;
+  const head = Object.entries({
+    id, kind: "proposal", from: "maya", title, action: "Maya starts the task agent.", status: "approved", created: ago(mins + 200), answered: ago(mins),
+    result, resultBy: result ? "task-agent" : "", landed, moved: ago(landed ? 500 : mins), told: landed ? "merged" : "",
+  }).map(([k, v]) => `${k}: ${v}`).join("\n");
+  put(join(COMB, "queue", id, "item.md"), `---\n${head}\n---\n`);
+}
+
 // --- tickets and memory for the fake hive MCP server ----------------------------
 put(join(HOME, "hive-fixture.json"), JSON.stringify({
   tickets: {

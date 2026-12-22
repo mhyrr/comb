@@ -229,7 +229,8 @@ describe("UsageIndex", () => {
 describe("GET /api/usage", () => {
   test("serves the summary from the given roots and persists the cache under the comb home", async () => {
     await mkdir(join(roots.claude, "-proj"), { recursive: true });
-    await writeFile(join(roots.claude, "-proj", "a.jsonl"), claudeMsg("m1", 0, usage(42)));
+    // The page reads the real clock, so this message is stamped now; a fixed date leaves the 30-day window.
+    await writeFile(join(roots.claude, "-proj", "a.jsonl"), claudeMsg("m1", 0, usage(42), { timestamp: new Date().toISOString() }));
     const home = join(dir, ".comb");
     const port = 49000 + Math.floor(Math.random() * 900);
     const page = startPage({

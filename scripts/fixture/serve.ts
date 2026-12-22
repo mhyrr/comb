@@ -39,6 +39,8 @@ Object.assign(env, {
   COMB_CLAUDE_BIN: fakeClaude,
   COMB_HIVE_MCP: `${process.execPath} ${join(here, "fake-hive-mcp.ts")}`,
   COMB_REX_BIN: "/nonexistent",
+  // The fixture's PRs are invented, so the page must not ask GitHub about them.
+  COMB_GH_BIN: "/nonexistent",
   // Pinned either way, so the fixture never depends on whether this machine has hive.
   COMB_HIVE: noHive ? "off" : "on",
   COMB_HIVE_BIN: noHive ? "/nonexistent" : "hive",

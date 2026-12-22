@@ -33,7 +33,7 @@ comb is the work layer: Claude Code background agents, best with hive
 
 - `src/cli.ts`: the `comb` command, including `comb page`.
 - `src/mcp-server.ts`: comb-mcp (`agent_list`, `agent_send`, `agent_start`,
-  `queue_add`, `queue_withdraw`).
+  `queue_add`, `queue_update`, `queue_withdraw`).
 - `src/queue.ts`: the queue (`~/.comb/queue/`) and precedents, which it also
   queues in hive memory (D13; `comb precedents sync` backfills).
 - `src/nightly.ts`: files hive's nightly picks (and asks, with `nightlyAsks`) into the queue
@@ -41,6 +41,9 @@ comb is the work layer: Claude Code background agents, best with hive
   open cards whose work is done or taken (D30). Then the morning wake (D31):
   once today's hive nightly finishes, Maya hears once, recorded in
   `~/.comb/nightly/morning.json`.
+- `src/follow.ts`: follows approved cards to an outcome (D34), hourly from the
+  page server and by hand with `comb follow`. Reads PRs with `gh`, wakes Maya once
+  per event, never merges.
 - `src/agents.ts`: workspaces, the start path, the core contract.
 - `src/claude.ts`: the Claude Code adapter (`--bg`, `claude agents --json`,
   `deliverMessage`: the inbox, else the Haiku relay, flagged).

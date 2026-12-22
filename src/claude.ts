@@ -4,9 +4,9 @@
  * Flags verified against Claude Code 2.1.322; see docs/design.md.
  */
 import { execSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type InboxDeps, sendToInbox } from "./inbox";
+import { claudeHome, type InboxDeps, sendToInbox } from "./inbox";
 
 export type RunResult = { code: number; stdout: string; stderr: string };
 export type Run = (
@@ -73,6 +73,22 @@ export function isEnded(row: LiveSession): boolean {
 export function isBusy(row: LiveSession): boolean {
   if (row.status) return row.status === "busy" || row.status === "working";
   return row.state === "working";
+}
+
+/**
+ * Whether a live session is a script's `claude -p` run. `claude agents --json`
+ * calls those "interactive"; only the session file's entrypoint ("sdk-cli")
+ * tells them from a session a person opened. No file, or a file for another
+ * session on a reused pid, means not scripted.
+ */
+export function isScripted(row: Pick<LiveSession, "sessionId" | "pid">, home = claudeHome()): boolean {
+  if (row.pid === undefined) return false;
+  try {
+    const f = JSON.parse(readFileSync(join(home, "sessions", `${row.pid}.json`), "utf-8")) as { sessionId?: unknown; entrypoint?: unknown };
+    return f.sessionId === row.sessionId && f.entrypoint === "sdk-cli";
+  } catch {
+    return false; // intentional: the session ended between the list and this read, or Claude Code writes no file
+  }
 }
 
 /** Live sessions, or with `all` also finished and failed ones. */

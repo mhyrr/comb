@@ -202,6 +202,22 @@ describe("snapshot", () => {
     expect(snap.others.map((s) => s.name)).toEqual(["t1-search"]);
   });
 
+  test("a script's `claude -p` runs are not the user's sessions, though Claude Code calls them interactive", async () => {
+    await mkdir(join(claudeHome, "sessions"), { recursive: true });
+    const file = (pid: number, sessionId: string, entrypoint: string) =>
+      writeFile(join(claudeHome, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId, kind: "interactive", entrypoint }));
+    await file(11, "s-script", "sdk-cli");
+    await file(12, "s-mine", "cli");
+    await file(13, "s-earlier", "sdk-cli"); // a pid now used by another session
+    const row = (pid: number, sessionId: string, name: string) => ({ id: name, sessionId, name, cwd: "/w", kind: "interactive", status: "busy", pid });
+    const snap = await buildSnapshot({
+      home, claudeHome,
+      live: [row(11, "s-script", "empty-ad"), row(12, "s-mine", "shop-3a"), row(13, "s-reused", "shop-4b"), row(14, "s-nofile", "shop-5c")],
+    });
+    expect(snap.mine.map((s) => s.name).sort()).toEqual(["shop-3a", "shop-4b", "shop-5c"]);
+    expect(snap.others).toEqual([]);
+  });
+
   test("a reported agent whose transcript is gone folds by its log's age", async () => {
     await agent("maya", "greg", "s-maya");
     await agent("shipped", "maya", "s-shipped");

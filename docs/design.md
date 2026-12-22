@@ -954,6 +954,29 @@ and a briefing. Now comb files them as queue items from Maya (D23).
   Not done: nothing stops an agent editing a check except the rule and
   the confirming agent; swarms are not on the page.
 
+- **D34. Approved work is followed to an outcome** (2026-12-21). Between
+  11-21 and 12-21, six pieces of work Greg approved never reached a checked
+  result, and a merge woke nobody. So a card now carries its work past the
+  answer.
+  - `status` still says only what Greg answered. New fields say the rest:
+    `result` (a PR, a commit or a report), `landed`, `verified`, `dropped`.
+    An agent records them with `queue_update`. The agent that recorded the
+    result cannot verify it, and a PR is verified only after it merges. This
+    compares session names. It catches a mistake, not an agent that lies.
+  - `src/follow.ts` runs hourly in the page server, with or without hive,
+    and by hand as `comb follow [--dry-run]`. It asks `gh pr view` about
+    each followed PR and wakes Maya once per event: merged, closed
+    unmerged, no movement for two days, merged two days ago with no check.
+    A PR that merged takes its open card away. If GitHub does not answer,
+    comb does not guess what the PR did; after two days Maya hears that it
+    could not be read. It never merges anything.
+  - Now shows "Approved, not finished". It asks Greg for nothing.
+  - A card may carry a bet: `claim`, `check` and `due`. Maya hears on the
+    day, runs the check and records the `outcome`. hive's judgment-layer
+    draft uses the same names. Outcomes do not reach hive yet.
+  - A decision or a blocker starts no work, so it is followed only once it
+    has a result. Cards answered before this change are not followed.
+
 ## 11. Open questions
 
 - **Q1. Where does the work loop stop for Greg?** After design, only at the

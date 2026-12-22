@@ -9,7 +9,7 @@ import type { FeedEvent } from "../../transcript";
 import type { Activity, AgentNode, Now, SessionNode, Snapshot } from "../state";
 import { esc, md as markdown, unlink } from "./md";
 import { admit, holdingPlace, patchList, setHtml } from "./patch";
-import { cardLead, isTyping, keyIntent, splitQueue, stepCard } from "./cards";
+import { cardLead, isTyping, keyIntent, splitQueue, stepCard, pullUrl, stageOf } from "./cards";
 import { treeOrder } from "./tree";
 import { pullsState, refreshPulls } from "./pulls";
 import { stripFigures, stripHtml } from "./strip";
@@ -759,6 +759,7 @@ function renderNow() {
             <button type="button" class="qnew" id="q-new" data-qa="shownew" hidden></button>
             <p class="quiet" id="q-notice" hidden></p>
             <div id="q-cards"></div>
+            <div id="q-unfinished"></div>
             <div id="q-rest"></div>
           </section>
           <section class="now-section" id="now-notes"></section>
@@ -779,6 +780,7 @@ function renderNow() {
     }, true);
   }
   const { open, answered, withdrawn } = splitQueue(snap.queue);
+  const { unfinished } = snap;
   const nodes = allNodes();
   const working = nodes.filter((n) => n.activity === "working");
 
@@ -804,6 +806,7 @@ function renderNow() {
     $("q-notice").hidden = !qNotice;
     setSection("q-notice", qNotice ? esc(qNotice) : "");
     patchList($("q-cards"), show.map((id) => ({ key: id, html: queueCard(byId.get(id)!) })));
+    setSection("q-unfinished", unfinishedList(unfinished));
     setSection("q-rest", queueRest(open.length, answered, withdrawn));
     setSection("now-notes", notesHtml(nodes));
   };
@@ -968,6 +971,17 @@ function goPicker(q: QueueItem, s: QState, k: (part: string) => string): string 
   return `<div class="gosplit">
     <button type="button" class="go" data-qa="go" ${k("go")}${off}>${s.busy ? "Sending…" : `Go <span class="gom">· ${esc(modelLabel(pick))}</span>${keyHint("G")}`}</button><button type="button" class="go gocaret" data-qa="menu" ${k("menu")} aria-haspopup="menu" aria-expanded="${!!s.menu}" aria-label="Choose the model"${off}>▾</button>
     ${menu}</div>`;
+}
+
+/** Approved work nobody has checked or dropped yet. It asks for nothing; it shows that nothing got lost. */
+function unfinishedList(items: QueueItem[]): string {
+  if (!items.length) return "";
+  return `<div class="unfinished"><h3>Approved, not finished <span>${items.length}</span></h3>
+    <ul class="answered">${items.map((q) => {
+      const url = pullUrl(q);
+      const stage = url ? `<a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(stageOf(q))}</a>` : esc(stageOf(q));
+      return `<li data-id="${esc(q.id)}"><span class="t">${esc(q.title)}</span><span class="w">${stage} ${agoTag(q.moved, true)}</span></li>`;
+    }).join("")}</ul></div>`;
 }
 
 /** Whether Greg has the Withdrawn fold open. */

@@ -16,6 +16,8 @@ import { startPage } from "./page/server";
 import { installPageService, PAGE_PORT } from "./page/service";
 import { resolveCombHome } from "./paths";
 import { addItem, formatSyncReport, syncAllPrecedents, withdrawItem, type NewItem } from "./queue";
+import { FOLLOW_EVERY_MS, formatFollow, runFollow } from "./follow";
+import { findGhBin } from "./github";
 import { deadlineRunner, frameGoal, listSwarms, newSwarm, readMeta, readRuns, runSwarm, scanTree, formatReport, swarmsDir } from "./swarm";
 import { claudeSettingsPath, installStatusLine, runTee, statusLineStatus, undoStatusLine } from "./statusline";
 
@@ -56,6 +58,8 @@ Usage:
                 [--project P] [--ticket T] [--model M] [--model-why "<w>"] [--on-no "<n>"] [--on-redirect "<r>"]
                                  File a queue item, as queue_add does. A proposal needs --changes:
                                  what changes for you on go, from your side of the screen
+  comb follow [--dry-run]        Check approved work now: which PRs merged, closed or stalled. The page
+                                 does this hourly and tells Maya once per event
   comb queue withdraw <id> "<reason>"
                                  Take an open queue item away without an answer: its work is done
                                  or was taken elsewhere. Nothing reaches hive as a precedent
@@ -159,6 +163,13 @@ async function main(args: string[]): Promise<void> {
     console.log(`Withdrew ${item.id}: ${item.withdrawnWhy}`);
     return;
   }
+  if (cmd === "follow") {
+    const dryRun = rest[0] === "--dry-run";
+    if (rest.length > (dryRun ? 1 : 0)) throw new UsageError(usage);
+    const notify = (message: string) => sendToAgent({ name: NIGHTLY_FROM, message });
+    console.log(formatFollow(await runFollow({ gh: findGhBin(), dryRun, notify })));
+    return;
+  }
   if (cmd === "precedents") {
     const [sub, ...flags] = rest;
     const dryRun = flags.includes("--dry-run");
@@ -195,7 +206,7 @@ async function main(args: string[]): Promise<void> {
       open();
       return;
     }
-    startPage({ port, nightlyMs: NIGHTLY_EVERY_MS, pullsMs: 60_000, versionMs: 3600_000 });
+    startPage({ port, nightlyMs: NIGHTLY_EVERY_MS, followMs: FOLLOW_EVERY_MS, pullsMs: 60_000, versionMs: 3600_000 });
     console.log(`${new Date().toISOString()} comb's page is serving at ${url}`);
     if (!serveOnly) open();
     await new Promise(() => {}); // serve until stopped
@@ -246,6 +257,7 @@ function parseQueueAdd(args: string[], from = process.env.COMB_AGENT || "cli"): 
     "--kind": "kind", "--title": "title", "--action": "action", "--changes": "changes", "--why": "body",
     "--project": "project", "--ticket": "ticket", "--model": "model", "--model-why": "modelWhy",
     "--on-no": "onNo", "--on-redirect": "onRedirect",
+    "--result": "result", "--claim": "claim", "--check": "check", "--due": "due",
   };
   const out: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {

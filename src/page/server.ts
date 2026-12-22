@@ -29,6 +29,7 @@ import { join } from "node:path";
 import { human, readCombConfig, type Human } from "../config";
 import { agentDir, GREG, readAgentSession, sendToAgent, validateAgentName } from "../agents";
 import { findClaudeBin, listLiveSessions, runProcess, type LiveSession, type Run } from "../claude";
+import { formatFollow, runFollow } from "../follow";
 import { findGhBin, forPage, PullWatch } from "../github";
 import { detectHive, HiveClient, hiveProjectPaths, listHiveProjects, type HiveSetup, type Ticket } from "../hive";
 import { resolveCombHome } from "../paths";
@@ -64,6 +65,8 @@ export type PageOpts = {
   hiveBin?: string | null;
   /** File hive's nightly picks (and asks, if on) into the queue on start and at this interval. Off when unset, and without hive. */
   nightlyMs?: number;
+  /** How often to follow approved work to its outcome. Off when unset, as in tests. */
+  followMs?: number;
   /** Look for a new Claude Code version on start and at this interval, and file one card for it (TK-016). Off when unset. */
   versionMs?: number;
   /** Where the usage panel reads each harness's files. The real home's when omitted. */
@@ -170,6 +173,27 @@ export function startPage(opts: PageOpts = {}) {
     };
     void fileNightly();
     nightlyTimer = setInterval(fileNightly, opts.nightlyMs);
+  }
+
+  // --- approved work, followed to its outcome (with or without hive) ----------
+  let followTimer: ReturnType<typeof setInterval> | null = null;
+  if (opts.followMs) {
+    let following = false;
+    const follow = async () => {
+      if (following) return;
+      following = true;
+      try {
+        const notify = (message: string) => sendToAgent({ name: NIGHTLY_FROM, message, home, claudeBin: claude, run });
+        const r = await runFollow({ home, gh: opts.ghBin !== undefined ? opts.ghBin : findGhBin(), run, notify });
+        if (r.events.length || r.failed.length) console.log(`${new Date().toISOString()} ${formatFollow(r)}`);
+      } catch (err) {
+        console.error("comb page: following approved work failed:", err);
+      } finally {
+        following = false;
+      }
+    };
+    void follow();
+    followTimer = setInterval(follow, opts.followMs);
   }
 
   // --- a new Claude Code version, into the queue (TK-016); with or without hive ---
@@ -530,6 +554,7 @@ export function startPage(opts: PageOpts = {}) {
     async stop() {
       clearInterval(timer);
       if (nightlyTimer) clearInterval(nightlyTimer);
+      if (followTimer) clearInterval(followTimer);
       if (pullsTimer) clearInterval(pullsTimer);
       if (versionTimer) clearInterval(versionTimer);
       server.stop(true);
