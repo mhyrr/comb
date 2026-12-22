@@ -89,7 +89,7 @@ export function stepCard(ids: string[], current: string | null, move: 1 | -1 | 0
  * The top of a card whose PR is checked and ready (D35): what the merge puts
  * live first, when it does, then what was checked, then what each button does.
  */
-export function mergeLead(q: Pick<QueueItem, "status" | "result" | "ready" | "readySha" | "deploys" | "from" | "onNo">, who: (name: string) => string): string {
+export function mergeLead(q: Pick<QueueItem, "status" | "result" | "ready" | "readySha" | "readyInto" | "deploys" | "from" | "onNo">, who: (name: string) => string): string {
   const m = (q.ready ?? "").match(/^\S+ (.+?): (.*)$/);
   const url = pullUrl(q);
   const pr = url ? `<a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(q.result!)}</a>` : esc(q.result ?? "");
@@ -98,7 +98,7 @@ export function mergeLead(q: Pick<QueueItem, "status" | "result" | "ready" | "re
   const line = (label: string, html: string, quiet = false) => `<li><b>${label}</b><span${quiet ? ' class="qdefault"' : ""}>${html}</span></li>`;
   return `${live}<ul class="qout" aria-label="What was checked, and what each answer does">${[
     line("Checked", `${esc(m?.[2] ?? q.ready ?? "")} <span class="qdefault">${m ? `By ${esc(who(m[1]!))}.` : ""}</span>`),
-    line("Merge", `Merges ${pr} at the checked commit, ${esc((q.readySha ?? "").slice(0, 7))}.`),
+    line("Merge", `Merges ${pr} into ${esc(q.readyInto ?? "")} at the checked commit, ${esc((q.readySha ?? "").slice(0, 7))}.`),
     ...(q.status === "open" ? [line("Not now", q.onNo ? esc(q.onNo) : `Nothing merges. ${name} hears your reason.`, !q.onNo)] : []),
     line("Redirect", `Nothing merges. ${name} gets your instruction, and the card comes back after the next check.`, true),
   ].join("")}</ul>`;

@@ -941,6 +941,7 @@ function queueCard(q: QueueItem): string {
   const cur = q.id === qCurrent;
   const ready = isReady(q);
   const merging = s.busy || !!q.pressed;
+  if (ready && !mergeShown.has(`${q.id}:${mergeKey(q)}`)) mergeShown.set(`${q.id}:${mergeKey(q)}`, Date.now());
   return `<article class="qcard kind-${q.kind}${cur ? " cur" : ""}" data-q="${esc(q.id)}" tabindex="-1" ${k("card")}>
     <div class="qmeta"><span class="qkind">${ready ? "Ready to merge" : esc(kindName[q.kind] ?? q.kind)}</span><span>from <b>${esc(who(q.from))}</b></span>${where ? `<span>${esc(where)}</span>` : ""}${agoTag(waitingSince(q), true)}</div>
     <h3>${esc(q.title)}</h3>
@@ -949,14 +950,24 @@ function queueCard(q: QueueItem): string {
       ? `<div class="qbody prose${s.more ? " open" : ""}">${md(q.body)}</div><button type="button" class="qmore" data-qa="more" ${k("more")}>${s.more ? "Less" : "Read the case"}</button>`
       : `<div class="qbody prose open">${md(q.body)}</div>`) : ""}
     ${form || `<div class="qbtns">
-      ${ready ? `<button type="button" class="go" data-qa="merge" ${k("go")}${merging ? " disabled" : ""}>${merging ? "Merging…" : `Merge${keyHint("G")}`}</button>`
+      ${ready ? `<button type="button" class="go" data-qa="merge" data-sha="${esc(q.readySha!)}" ${k(mergeKey(q))}${merging ? " disabled" : ""}>${merging ? "Merging…" : `Merge${keyHint("G")}`}</button>`
         : picksModel(q) ? goPicker(q, s, k) : `<button type="button" class="go" data-qa="go" ${k("go")}${s.busy ? " disabled" : ""}>${s.busy ? "Sending…" : `Go${keyHint("G")}`}</button>`}
       ${ready && q.status !== "open" ? "" : `<button type="button" data-qa="no" ${k("no")}${merging ? " disabled" : ""}>Not now${keyHint("N")}</button>`}
       <button type="button" data-qa="redirect" ${k("redirect")}${merging ? " disabled" : ""}>Redirect${keyHint("R")}</button></div>
       ${cur ? `<p class="qkeys" aria-hidden="true"><kbd>J</kbd> <kbd>K</kbd> move · <kbd>G</kbd> <kbd>N</kbd> <kbd>R</kbd> pick a button · <kbd>↵</kbd> sends it</p>` : ""}`}
-    ${s.error ? `<p class="problem">${esc(s.error)}</p>` : ready && q.mergeError ? `<p class="problem">Not merged: ${esc(q.mergeError)}.</p>` : ""}
+    ${ready && q.mergeError ? `<p class="problem">Not merged: ${esc(q.mergeError)}.</p>` : s.error ? `<p class="problem">${esc(s.error)}</p>` : ""}
   </article>`;
 }
+
+/**
+ * Merge has its own focus key, with the commit and the branch in it. Focus on
+ * Go, or on Merge for another commit, is dropped when the card changes, so an
+ * Enter meant for the old button merges nothing.
+ */
+const mergeKey = (q: QueueItem) => `merge-${q.readySha}-${q.readyInto}`;
+/** When each Merge button first showed. A press within MERGE_SETTLE_MS of that was aimed at what stood there before. */
+const mergeShown = new Map<string, number>();
+const MERGE_SETTLE_MS = 700;
 
 /** The model Go will send for this item: Greg's pick, else the filer's, else config.json's default. */
 const goModel = (q: QueueItem) => qState.get(q.id)?.model ?? q.model ?? snap?.defaultModel ?? "opus";
@@ -1093,7 +1104,7 @@ async function answer(id: string, ans: "go" | "no" | "redirect", note: string, m
 }
 
 /** Greg's press on Merge: the commit goes with it, so a card that changed under him refuses. */
-async function merge(q: QueueItem) {
+async function merge(q: QueueItem, sha: string) {
   const s = qState.get(q.id) ?? {};
   qState.set(q.id, { ...s, busy: true, error: undefined });
   renderNow();
@@ -1101,7 +1112,7 @@ async function merge(q: QueueItem) {
     const res = await fetch(`/api/queue/${encodeURIComponent(q.id)}/merge`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sha: q.readySha }),
+      body: JSON.stringify({ sha }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error ?? "Could not merge.");
@@ -1150,7 +1161,8 @@ stage.addEventListener("click", (e) => {
   const focusIn = (part: string) => $("q-cards").querySelector<HTMLElement>(`[data-keep="${CSS.escape(`${id}:${part}`)}"]`)?.focus();
   if (act === "merge") {
     const q = snap?.queue.find((x) => x.id === id);
-    if (q) void merge(q);
+    const seen = q ? mergeShown.get(`${q.id}:${mergeKey(q)}`) : undefined;
+    if (q && seen !== undefined && Date.now() - seen >= MERGE_SETTLE_MS) void merge(q, qa.dataset.sha!);
   } else if (act === "go") {
     const q = snap?.queue.find((x) => x.id === id);
     void answer(id, "go", "", q && picksModel(q) ? goModel(q) : undefined);
@@ -1203,7 +1215,8 @@ document.addEventListener("keydown", (e) => {
   }
   qCurrent = stepCard(ids, qCurrent, 0);
   renderNow();
-  cards.querySelector<HTMLElement>(`[data-keep="${CSS.escape(`${qCurrent}:${intent.focus}`)}"]`)?.focus();
+  const card = cards.querySelector<HTMLElement>(`.qcard[data-q="${CSS.escape(qCurrent!)}"]`);
+  (card?.querySelector<HTMLElement>(`[data-keep="${CSS.escape(`${qCurrent}:${intent.focus}`)}"]`) ?? (intent.focus === "go" ? card?.querySelector<HTMLElement>('[data-qa="merge"]') : null))?.focus();
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || route.view !== "now") return;

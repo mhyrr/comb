@@ -26,7 +26,7 @@ import { dirname, join } from "node:path";
 import { readCombConfig } from "./config";
 import { hiveProjectPaths, listHiveProjects, parseAttention, readActPicks, readBriefing, readNightlyRun, readTicketFile, resolveHiveHome, type ActPick, type NightlyRun, type TicketFile } from "./hive";
 import { getCombPaths, resolveCombHome } from "./paths";
-import { addItem, listItems, withdrawItem, type QueueItem } from "./queue";
+import { addItem, listItems, pullRef, withdrawItem, type QueueItem } from "./queue";
 
 /** Who files hive's items: Greg's answer goes to her (D21: she starts the task agents). */
 export const NIGHTLY_FROM = "maya";
@@ -240,6 +240,7 @@ function planSweep(all: QueueItem[], hiveHome: string, readBranches: BranchReade
   const out: { item: QueueItem; reason: string }[] = [];
   for (const item of all) {
     if (item.status !== "open" || !item.project || !item.ticket) continue;
+    if (item.result && pullRef(item.result)) continue; // its PR says when it is over, not its ticket (follow.ts)
     const t = readTicketFile(item.project, item.ticket, hiveHome);
     if (!t) continue;
     const reason = withdrawReason(item, t, declined, branchesOf(item.project));

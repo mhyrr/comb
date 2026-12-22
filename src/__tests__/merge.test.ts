@@ -34,7 +34,7 @@ const doMerge = () => { pr.state = "MERGED"; pr.mergedAt = "2026-12-22T14:05:00Z
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "comb-merge-"));
   calls = []; sent = [];
-  pr = { state: "OPEN", headRefOid: SHA, isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", statusCheckRollup: [] };
+  pr = { state: "OPEN", headRefOid: SHA, baseRefName: "main", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", statusCheckRollup: [] };
   onMerge = async () => { doMerge(); return ok; };
 });
 afterEach(async () => { await rm(home, { recursive: true, force: true }); });
@@ -56,7 +56,7 @@ async function readyCard(extra: object = {}) {
   const { id } = await addItem({ kind: "proposal", from: "maya", title: "Fix the widget", action: "Start it.", changes: "x", project: "shop" }, home, T0);
   await recordAnswer(id, "go", null, home, T0);
   await updateItem(id, { result: "o/shop#6" }, "builder", home, T0);
-  return updateItem(id, { ready: "Ran the page: no widget.", commit: SHA, deploys: "nothing", ...extra }, "checker", home, later(1));
+  return updateItem(id, { ready: "Ran the page: no widget.", commit: SHA, into: "main", deploys: "nothing", ...extra }, "checker", home, later(1));
 }
 const waiting = async () => {
   const s = await buildSnapshot({ home, live: [], claudeHome: home });
@@ -99,7 +99,7 @@ test("a branch that moved is left alone, and Maya hears that it needs a new chec
   await follow(6); await follow(66);
   expect(sent).toHaveLength(1);
   expect(sent[0]).toContain("changed after it was checked");
-  await updateItem(id, { ready: "Checked again.", commit: NEXT, deploys: "nothing" }, "checker", home, later(70));
+  await updateItem(id, { ready: "Checked again.", commit: NEXT, into: "main", deploys: "nothing" }, "checker", home, later(70));
   expect((await waiting()).open).toEqual([id]);
 });
 
@@ -171,11 +171,11 @@ test("a PR someone already merged is recorded, not merged; a draft loses its dra
 
 test("only another agent's check of a full commit makes a PR ready", async () => {
   const { id } = await addItem({ kind: "review", from: "builder", title: "Widget", action: "Nothing.", result: "o/shop#6" }, home, T0);
-  const u = { ready: "ok", commit: SHA, deploys: "nothing" };
+  const u = { ready: "ok", commit: SHA, into: "main", deploys: "nothing" };
   await expect(updateItem(id, u, "builder", home)).rejects.toThrow("another agent must check it");
   await expect(updateItem(id, u, "unknown", home)).rejects.toThrow("cannot tell who you are");
   await expect(updateItem(id, { ...u, commit: "abc1234" }, "checker", home)).rejects.toThrow("40-character");
-  await expect(updateItem(id, { ready: "ok", commit: SHA }, "checker", home)).rejects.toThrow("give deploys");
+  await expect(updateItem(id, { ready: "ok", commit: SHA, into: "main" }, "checker", home)).rejects.toThrow("give deploys");
   await expect(pressMerge(id, SHA, o)).rejects.toThrow("no checked PR");
   await updateItem(id, u, "checker", home);
   await expect(pressMerge(id, NEXT, o)).rejects.toThrow("changed since the page showed it");
@@ -193,7 +193,7 @@ test("a new result, a redirect and a send-back each take the button away", async
   let q = await readItem(id, home);
   expect([isReady(q), q.deploys, isUnfinished(q), q.status]).toEqual([false, null, true, "approved"]);
   await expect(pressMerge(id, SHA, o)).rejects.toThrow("no checked PR");
-  await updateItem(id, { ready: "ok", commit: SHA, deploys: "no" }, "checker", home);
+  await updateItem(id, { ready: "ok", commit: SHA, into: "main", deploys: "no" }, "checker", home);
   q = await updateItem(id, { result: "o/shop#7" }, "builder", home);
   expect([isReady(q), q.readySha]).toEqual([false, null]);
 });
@@ -214,13 +214,71 @@ test("a card that waits for Greg's merge is not called stalled", async () => {
   expect(sent).toEqual([]);
 });
 
-test("a card the sweep took away with its PR still open is followed until the PR ends", async () => {
-  const { id } = await addItem({ kind: "review", from: "maya", title: "Widget", action: "Nothing.", ticket: "TK-1", project: "shop", result: "o/shop#6" }, home, T0);
-  await withdrawItem(id, "TK-1 is closed", "sweep", home, T0);
-  await follow(60);
-  doMerge();
-  await follow(120);
-  expect(sent[0]).toContain("o/shop#6 merged");
+test("one card per PR holds for a recorded result too, whatever the case; a withdrawn card does not block a new one", async () => {
+  await readyCard();
+  const b = await addItem({ kind: "proposal", from: "maya", title: "Other", action: "x", changes: "x" }, home, T0);
+  await expect(updateItem(b.id, { result: "O/Shop#6" }, "builder", home)).rejects.toThrow("already has a card");
+  await rm(join(home, "queue"), { recursive: true });
+  const old = await addItem({ kind: "review", from: "maya", title: "Widget", action: "x", result: "o/shop#6" }, home, T0);
+  await withdrawItem(old.id, "filed too early", "maya", home, T0);
+  expect((await addItem({ kind: "review", from: "maya", title: "Widget again", action: "x", result: "o/shop#6" }, home, T0)).status).toBe("open");
+});
+
+test("a PR that now merges into another branch needs a new check", async () => {
+  const { id } = await readyCard();
+  pr.baseRefName = "release";
+  expect((await press(id)).notice).toBe("Not merged: o/shop#6 now merges into release, and it was checked against main.");
+  expect(merges()).toEqual([]);
+  expect(isReady(await readItem(id, home))).toBe(false);
+});
+
+test("a wait GitHub ends by itself wakes nobody; a PR closed at the press is told as closed", async () => {
+  const { id } = await readyCard();
+  pr.mergeable = "UNKNOWN";
+  expect((await press(id)).notice).toContain("Try again in a minute");
+  await follow(6);
+  expect(sent).toEqual([]);
+  pr.state = "CLOSED";
+  expect((await press(id)).outcome).toBe("refused");
+  await follow(7);
+  expect(sent[0]).toContain("was closed without merging");
+  pr = { ...pr, state: "OPEN", mergeable: "MERGEABLE" };
+  await follow(67);
+  expect(sent).toHaveLength(1);
+});
+
+test("a press on a card he had not answered is his answer only once it merges", async () => {
+  const { id } = await addItem({ kind: "review", from: "builder", title: "Widget", action: "I mark TK-1 done.", result: "o/shop#6" }, home, T0);
+  await updateItem(id, { ready: "ok", commit: SHA, into: "main", deploys: "nothing" }, "checker", home, later(1));
+  pr.mergeable = "CONFLICTING";
+  await press(id);
+  expect((await readItem(id, home)).status).toBe("open");
+  pr.mergeable = "MERGEABLE";
+  onMerge = async () => {
+    await expect(recordAnswer(id, "no", null, home)).rejects.toThrow("already merging");
+    await expect(withdrawItem(id, "x", "maya", home)).rejects.toThrow("pressed Merge");
+    doMerge();
+    return ok;
+  };
+  await press(id);
+  expect((await readItem(id, home)).status).toBe("approved");
+});
+
+test("an open card whose PR closes is told once; a press GitHub never shows the end of is told too", async () => {
+  const { id } = await addItem({ kind: "review", from: "builder", title: "Widget", action: "x", result: "o/shop#6" }, home, T0);
+  pr.state = "CLOSED";
+  await follow(60); await follow(120);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("its card still waits on Greg");
+  await withdrawItem(id, "closed", "maya", home);
+  pr.state = "OPEN";
+  const c = await readyCard();
+  onMerge = () => new Promise(() => {});
+  await press(c.id, { timeoutMs: 20 });
+  const dead: Run = async () => ({ code: 1, stdout: "", stderr: "HTTP 502" });
+  for (const m of [30, 90]) await runFollow({ home, gh: "gh", run: dead, now: later(m), notify: async (t) => { sent.push(t); } });
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toContain("GitHub has not been able to show");
 });
 
 test("no agent has a merge: only the page's server imports it", async () => {

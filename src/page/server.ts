@@ -447,8 +447,14 @@ export function startPage(opts: PageOpts = {}) {
           const body = (await req.json().catch(() => null)) as { sha?: unknown } | null;
           if (typeof body?.sha !== "string") return json({ error: "Say which commit to merge." }, 400);
           try {
+            const before = await readItem(req.params.id, home);
             const r = await pressMerge(req.params.id, body.sha, { home, gh: opts.ghBin !== undefined ? opts.ghBin : findGhBin(), run });
             void refresh().catch(() => {});
+            // His press answered a card he had not answered: the filer still has its own next step to take.
+            if (before.status === "open" && r.outcome === "merged") {
+              const message = `Greg merged ${before.result} from your ${before.kind} "${before.title}" (queue item ${before.id}). That is a go: ${before.action}`;
+              void sendToAgent({ name: before.from, message, fromPage: true, home, claudeBin: claude, run }).catch((err) => console.error(`comb page: could not tell ${before.from} about the merge:`, err));
+            }
             void follow?.(); // Maya hears now, not within the hour
             return json({ outcome: r.outcome, notice: r.notice });
           } catch (err) {

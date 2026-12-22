@@ -981,8 +981,8 @@ and a briefing. Now comb files them as queue items from Maya (D23).
   Greg does not want a separate card for merging. So the card that started
   the work comes back when its PR is ready.
   - An agent that did not build the PR checks it and records `ready` with
-    `queue_update`: what it ran, the full commit, and what the merge puts
-    live for other people (`deploys`). A PR that has a card cannot get
+    `queue_update`: what it ran, the full commit, the branch it merges into,
+    and what the merge puts live for other people (`deploys`). A PR that has a card cannot get
     a second one.
   - The card shows what goes live first, then the check, then **Merge** and
     Redirect. A review nobody approved yet also keeps Not now.
@@ -992,7 +992,11 @@ and a briefing. Now comb files them as queue items from Maya (D23).
     why. A draft loses its draft mark first.
   - If comb does not see the end of a merge, it never tries again. The hourly
     follow-up reads the PR and settles the card.
-  - A branch that moves after its check loses the button, and Maya hears.
+  - A branch that moves or is retargeted after its check loses the button,
+    and Maya hears. On the page, Merge has its own focus key with the commit
+    in it, so an Enter meant for Go never lands on Merge.
+  - A card with a PR leaves the queue by its PR, not by its ticket: the
+    nightly sweep (D30) skips it.
   - The press is Greg's. No comb-mcp tool and no command merges, and the
     press writes no precedent, because it carries no preference. The page
     has no login: a program on this Mac that calls its address can press,

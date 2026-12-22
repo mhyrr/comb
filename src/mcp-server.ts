@@ -164,8 +164,9 @@ server.registerTool("queue_update", {
   inputSchema: {
     id: z.string().describe("The queue item id."),
     result: z.string().optional().describe("A PR link or owner/repo#12, else the commit or report path."),
-    ready: z.string().optional().describe("For an open PR you checked and did not build: what you ran and what it showed, in one or two plain sentences. Needs commit and deploys. Do not record it if the PR should not merge."),
+    ready: z.string().optional().describe("For an open PR you checked and did not build: what you ran and what it showed, in one or two plain sentences. Needs commit, into and deploys. Do not record it if the PR should not merge."),
     commit: z.string().optional().describe("With ready: the full 40-character commit you checked. Only this commit can merge."),
+    into: z.string().optional().describe("With ready: the branch the PR merges into, which you tested it against, e.g. main."),
     deploys: z.string().optional().describe(`With ready: what the merge puts live for people other than ${who.name}, e.g. 'The live site at example.com'; or "nothing".`),
     verified: z.string().optional().describe("The check you ran and what it showed, in one line. A PR must have merged first."),
     dropped: z.string().optional().describe("Why it will not finish, in one line."),

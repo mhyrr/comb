@@ -14,14 +14,18 @@ import { isReady } from "./ready";
 export type PullState = {
   state: "OPEN" | "CLOSED" | "MERGED";
   head: string | null;
+  /** The branch it merges into. */
+  base: string | null;
   mergedAt: string | null;
   sha: string | null;
   draft: boolean;
   /** Why GitHub would not merge it now; null when nothing stands in the way. */
   blocked: string | null;
+  /** Whether waiting may clear `blocked`, so no agent has to act on it. */
+  wait: boolean;
 };
 
-const FIELDS = "state,mergedAt,mergeCommit,headRefOid,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup";
+const FIELDS = "state,mergedAt,mergeCommit,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup";
 const BLOCKED = {
   failing: "a check failed",
   conflicts: "the branch conflicts with its base",
@@ -34,7 +38,7 @@ export async function readPull(gh: string, repo: string, number: number, run: Ru
   const res = await withTimeout(run([gh, "pr", "view", String(number), "-R", repo, "--json", FIELDS], { cwd: process.cwd(), env: plainEnv() }), ms, `gh timed out after ${ms / 1000}s`);
   if (res.code !== 0) throw new Error(firstLine(res.stderr) || `gh exited ${res.code}`);
   const p = JSON.parse(res.stdout) as {
-    state?: string; mergedAt?: string | null; mergeCommit?: { oid?: string } | null; headRefOid?: string; isDraft?: boolean;
+    state?: string; mergedAt?: string | null; mergeCommit?: { oid?: string } | null; headRefOid?: string; baseRefName?: string; isDraft?: boolean;
     mergeable?: string; mergeStateStatus?: string; reviewDecision?: string | null; statusCheckRollup?: unknown;
   };
   if (p.state !== "OPEN" && p.state !== "CLOSED" && p.state !== "MERGED") throw new Error(`unknown PR state ${String(p.state)}`);
@@ -42,16 +46,17 @@ export async function readPull(gh: string, repo: string, number: number, run: Ru
   const mergeState = p.isDraft && (p.mergeStateStatus === "BLOCKED" || p.mergeStateStatus === "DRAFT") ? "CLEAN" : p.mergeStateStatus ?? "UNKNOWN";
   const r = readinessOf({ ci: ciOf(p.statusCheckRollup), mergeable: p.mergeable ?? "UNKNOWN", mergeState, review: p.reviewDecision || null });
   return {
-    state: p.state, head: p.headRefOid ?? null, mergedAt: p.mergedAt ?? null, sha: p.mergeCommit?.oid ?? null,
-    draft: !!p.isDraft, blocked: r === "ready" ? null : BLOCKED[r],
+    state: p.state, head: p.headRefOid ?? null, base: p.baseRefName ?? null, mergedAt: p.mergedAt ?? null, sha: p.mergeCommit?.oid ?? null,
+    draft: !!p.isDraft, blocked: r === "ready" ? null : BLOCKED[r], wait: r === "running" || r === "unknown",
   };
 }
 
-/** Writes on the card that its PR merged. */
+/** Writes on the card that its PR merged. A press on a card he had not answered is his answer. */
 export function land(q: QueueItem, pull: PullState, now: Date): void {
   q.landed = `${pull.mergedAt ?? now.toISOString()} ${pull.sha ?? "unknown"}`;
   q.moved = now.toISOString();
   q.told = newsClears(q.told);
+  if (q.pressed && q.status === "open") { q.status = "approved"; q.answered = now.toISOString(); }
   q.pressed = q.mergeError = null;
 }
 
@@ -72,17 +77,19 @@ export async function pressMerge(id: string, sha: string, o: MergeOpts): Promise
     q.mergeError = null;
     q.moved = now.toISOString();
     q.told = newsClears(q.told);
-    if (q.status === "open") { q.status = "approved"; q.answered = now.toISOString(); }
   }, o.home);
   const pr = pullRef(card.result!)!;
   const mine = (q: QueueItem) => q.pressed === card.pressed;
 
-  const refuse = async (why: string, recheck = false): Promise<MergeResult> => {
+  /** `then`: what follows. "press" he can press again; "wait" the same, and no agent need act; "check" it needs a new check; "over" the PR is closed. */
+  const refuse = async (why: string, then: "press" | "wait" | "check" | "over" = "press"): Promise<MergeResult> => {
     const item = await patchItem(id, (q) => {
       if (!mine(q)) return;
       q.pressed = null;
       q.mergeError = why;
-      if (recheck) q.ready = null; // readySha stays, so the follow-up can say what changed
+      if (then === "wait") q.told = [...(q.told ?? "").split(" ").filter(Boolean), "refused"].join(" ");
+      if (then === "check") q.ready = null; // readySha stays, so the follow-up can say what changed
+      if (then === "over") q.ready = q.readySha = q.readyInto = q.deploys = q.mergeError = null;
     }, o.home);
     return { item, outcome: "refused", notice: `Not merged: ${why}.` };
   };
@@ -99,9 +106,10 @@ export async function pressMerge(id: string, sha: string, o: MergeOpts): Promise
     return refuse(`GitHub could not show ${pr.ref} (${text(err)})`);
   }
   if (pull.state === "MERGED") return landed(pull);
-  if (pull.state === "CLOSED") return refuse(`${pr.ref} was closed`, true);
-  if (pull.head !== sha) return refuse(`${pr.ref} changed after it was checked`, true);
-  if (pull.blocked) return refuse(pull.blocked);
+  if (pull.state === "CLOSED") return refuse(`${pr.ref} was closed`, "over");
+  if (pull.head !== sha) return refuse(`${pr.ref} changed after it was checked`, "check");
+  if (pull.base !== card.readyInto) return refuse(`${pr.ref} now merges into ${pull.base}, and it was checked against ${card.readyInto}`, "check");
+  if (pull.blocked) return refuse(pull.blocked, pull.wait ? "wait" : "press");
 
   const gh = (args: string[]) => withTimeout(run([o.gh!, "pr", ...args, "-R", pr.repo], { cwd: process.cwd(), env: plainEnv() }), ms, `gh timed out after ${ms / 1000}s`);
   let failed: string | null = null;
