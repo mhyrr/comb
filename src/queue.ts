@@ -15,6 +15,7 @@ import { isModel, MODELS, picksModel } from "./models";
 import { isReady } from "./ready";
 import type { MemoryWriter } from "./hive";
 import { getCombPaths } from "./paths";
+import { checkFiling, localDay as shadowDay, noteShadow, recordFiling } from "./shadow";
 
 export const KINDS = ["proposal", "decision", "review", "blocker"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -206,6 +207,10 @@ export type NewItem = {
   claim?: string | null;
   check?: string | null;
   due?: string | null;
+  /** The shadow record (D36): what the filer would do without Greg. All three or none. Never written to item.md. */
+  would?: string | null;
+  what?: string | null;
+  wouldWhy?: string | null;
 };
 
 /** The refusal a proposal without `changes` gets (D31): what to write, with one good example. */
@@ -230,6 +235,7 @@ export async function addItem(n: NewItem, home?: string, now = new Date()): Prom
   const bet = [n.claim, n.check, n.due].map((v) => (v ? oneLine(v) || null : null));
   if (bet.some(Boolean) && !bet.every(Boolean)) throw new UsageError("claim, check and due go together: what should be true, how to test it, and the day to test it.");
   if (bet[2] && !isDay(bet[2])) throw new UsageError("due must be a day, YYYY-MM-DD.");
+  const filing = checkFiling({ would: n.would, what: n.what, why: n.wouldWhy });
   const result = n.result ? normalResult(n.result) : null;
   if (result) await oneCard(result, null, home);
   const { queueDir } = getCombPaths(home);
@@ -277,6 +283,7 @@ export async function addItem(n: NewItem, home?: string, now = new Date()): Prom
     body: n.body?.trim() ?? "",
   };
   await mkdir(join(queueDir, id, "evidence"), { recursive: true });
+  if (filing) recordFiling(id, filing, n.from, home, now); // first, so the card is never there without it
   await writeFile(join(queueDir, id, "item.md"), serializeItem(item), "utf-8");
   return item;
 }
@@ -385,7 +392,7 @@ export async function patchItem(id: string, change: (q: QueueItem) => void, home
 /** News about the work clears what Maya was told about it. The card's own check is separate, and is told once. */
 export const newsClears = (told: string | null) => ((told ?? "").split(" ").includes("due") ? "due" : null);
 
-export type CardUpdate = { result?: string; ready?: string; verified?: string; dropped?: string; outcome?: string; commit?: string; into?: string; deploys?: string };
+export type CardUpdate = { result?: string; ready?: string; verified?: string; dropped?: string; outcome?: string; commit?: string; into?: string; deploys?: string; hold?: string; would?: string; what?: string; would_why?: string };
 
 const PRESSED = "Greg pressed Merge and it has not ended yet. Try again in a few minutes.";
 
@@ -396,6 +403,8 @@ export async function sendBack(id: string, note: string, home?: string, now = ne
   return patchItem(id, (q) => {
     if (q.pressed) throw new UsageError("It is already merging.");
     if (!isReady(q)) throw new UsageError("This card is not waiting for a merge.");
+    const commit = q.readySha!;
+    noteShadow(id, (s) => { s.refused.push({ at: now.toISOString(), commit }); }, home);
     clearReady(q);
     q.note = note.trim();
     q.moved = now.toISOString();
@@ -405,15 +414,23 @@ export async function sendBack(id: string, note: string, home?: string, now = ne
 
 /** An agent reports on a card's work: what it produced, that it was checked, why it stops, or what the later check showed. */
 export async function updateItem(id: string, u: CardUpdate, by: string, home?: string, now = new Date()): Promise<QueueItem> {
-  const given = (["result", "ready", "verified", "dropped", "outcome"] as const).filter((k) => u[k] !== undefined);
-  if (given.length !== 1) throw new UsageError("Give exactly one of result, ready, verified, dropped or outcome.");
+  const given = (["result", "ready", "hold", "verified", "dropped", "outcome", "would"] as const).filter((k) => u[k] !== undefined);
+  if (given.length !== 1) throw new UsageError("Give exactly one of result, ready, hold, verified, dropped, outcome or would.");
+  const filing = checkFiling({ would: u.would, what: u.what, why: u.would_why });
+  if (filing) return patchItem(id, (q) => {
+    if (q.status !== "open" || q.pressed) throw new UsageError("Greg already answered this card, or it was withdrawn, so its record is closed.");
+    recordFiling(id, filing, oneLine(by) || "unknown", home, now);
+  }, home);
   const into = u.into?.trim().replace(/^(refs\/heads\/|origin\/)/, "") ?? "";
   const commit = u.commit?.trim().toLowerCase() ?? "";
-  if (u.ready !== undefined) {
+  if (u.hold !== undefined) {
+    if (!/^[0-9a-f]{40}$/.test(commit)) throw new UsageError("With hold, give commit: the full 40-character commit you checked.");
+    if (u.into !== undefined || u.deploys !== undefined) throw new UsageError("into and deploys go only with ready.");
+  } else if (u.ready !== undefined) {
     if (!/^[0-9a-f]{40}$/.test(commit)) throw new UsageError("With ready, give commit: the full 40-character commit you checked.");
     if (!/^[\w./-]+$/.test(into)) throw new UsageError("With ready, give into: the branch the PR merges into, which you tested it against.");
     if (!oneLine(u.deploys ?? "")) throw new UsageError("With ready, give deploys: what the merge puts live for other people, or \"nothing\".");
-  } else if (u.commit !== undefined || u.into !== undefined || u.deploys !== undefined) throw new UsageError("commit, into and deploys go only with ready.");
+  } else if (u.commit !== undefined || u.into !== undefined || u.deploys !== undefined) throw new UsageError("commit, into and deploys go only with ready; commit also goes with hold.");
   if (u.result !== undefined) await oneCard(normalResult(u.result) ?? "", id, home);
   const text = oneLine(u[given[0]!]!).slice(0, 300);
   if (!text) throw new UsageError(`Say something in ${given[0]}.`);
@@ -421,7 +438,7 @@ export async function updateItem(id: string, u: CardUpdate, by: string, home?: s
   const stamped = `${now.toISOString()} ${who}: ${text}`;
   return patchItem(id, (q) => {
     if (q.status === "declined") throw new UsageError("Greg said not now to this card, so there is no work to report.");
-    if (q.pressed && (u.result !== undefined || u.ready !== undefined || u.dropped !== undefined)) throw new UsageError(PRESSED);
+    if (q.pressed && (u.result !== undefined || u.ready !== undefined || u.hold !== undefined || u.dropped !== undefined)) throw new UsageError(PRESSED);
     if (u.outcome !== undefined) {
       if (!q.due) throw new UsageError("This card has no claim to check, so it takes no outcome.");
       q.outcome = stamped;
@@ -432,12 +449,20 @@ export async function updateItem(id: string, u: CardUpdate, by: string, home?: s
       q.resultBy = who;
       q.landed = q.verified = q.dropped = null;
       clearReady(q);
-    } else if (u.ready !== undefined) {
-      if (!q.result || !pullRef(q.result)) throw new UsageError("Only a PR can be ready to merge. Record the PR as the result first.");
+    } else if (u.ready !== undefined || u.hold !== undefined) {
+      if (!q.result || !pullRef(q.result)) throw new UsageError("Only a PR can be ready to merge or held. Record the PR as the result first.");
       if (q.landed) throw new UsageError(`${q.result} already merged. Record verified instead.`);
       if (q.status === "withdrawn") throw new UsageError("This card was withdrawn, so it cannot come back to Greg.");
       if (who === "unknown") throw new UsageError("comb cannot tell who you are, so it cannot record you as the one who checked this.");
       if (q.resultBy === who) throw new UsageError(`${who} recorded this result, so another agent must check it.`);
+      const pr = q.result;
+      noteShadow(id, (s) => { s.verdicts.push({ at: now.toISOString(), day: shadowDay(now), by: who, pr, commit, would: u.hold === undefined ? "land" : "hold", why: text }); }, home, true);
+      if (u.hold !== undefined) {
+        if (q.readySha === commit) clearReady(q); // one check says no: the button goes
+        q.moved = now.toISOString();
+        q.told = newsClears(q.told);
+        return;
+      }
       q.ready = stamped;
       q.readySha = commit;
       q.readyInto = into;
@@ -515,6 +540,11 @@ export async function recordAnswer(
     q.answered = now.toISOString();
     q.moved = q.answered;
     q.told = newsClears(q.told);
+    const refused = answer !== "go" && q.ready ? q.readySha : null;
+    noteShadow(id, (s) => {
+      s.plainGo = answer === "go" && !note?.trim();
+      if (refused) s.refused.push({ at: now.toISOString(), commit: refused });
+    }, home);
     if (answer !== "go") clearReady(q);
     if (answer === "redirect") q.verified = null; // a check of the old work says nothing about the new
     q.note = note?.trim() || null;

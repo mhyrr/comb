@@ -182,6 +182,9 @@ export function toolDetail(name: string, input: Record<string, any>, cwd = ""): 
     case "ToolSearch": s = input.query ?? ""; break;
     case "SendMessage": s = `to ${input.to ?? input.recipient ?? "?"}`; break;
     default: {
+      // Not the first text it finds: that can be the shadow record, which Greg sees only after he answers (D36).
+      if (name.endsWith("queue_add")) { s = input.title ?? ""; break; }
+      if (name.endsWith("queue_update")) { s = input.id ?? ""; break; }
       if (name.endsWith("agent_send")) { s = `to ${input.to ?? "?"}`; break; }
       const first = Object.values(input).find((v) => typeof v === "string" && v.trim());
       s = typeof first === "string" ? first : "";

@@ -31,6 +31,7 @@ import { human, readCombConfig, type Human } from "../config";
 import { agentDir, GREG, readAgentSession, sendToAgent, validateAgentName } from "../agents";
 import { findClaudeBin, listLiveSessions, runProcess, type LiveSession, type Run } from "../claude";
 import { formatFollow, runFollow } from "../follow";
+import { gatherFacts } from "../score";
 import { findGhBin, forPage, PullWatch } from "../github";
 import { detectHive, HiveClient, hiveProjectPaths, listHiveProjects, type HiveSetup, type Ticket } from "../hive";
 import { resolveCombHome } from "../paths";
@@ -47,7 +48,7 @@ import { McpHealth } from "../mcphealth";
 import { countTools } from "../tools";
 import { transcriptPath } from "../transcript";
 import { readLimits } from "../limits";
-import { UsageIndex, type Roots } from "../usage";
+import { ACTIVITY_DAYS, UsageIndex, type Roots } from "../usage";
 import { agentWorkdir, findHiveBin, findRexBin, openInTerminal } from "../terminal";
 import { Tail } from "./feed";
 import { buildSnapshot, type Snapshot } from "./state";
@@ -195,6 +196,30 @@ export function startPage(opts: PageOpts = {}) {
         console.error("comb page: following approved work failed:", err);
       } finally {
         following = false;
+      }
+      void facts();
+    };
+    // The facts `comb score` needs (D36), while they can still be read. On its own, so a slow read never holds up the follow-up after a press.
+    let gathering = false;
+    const facts = async () => {
+      if (gathering) return;
+      gathering = true;
+      try {
+        const missed = await gatherFacts({
+          home, gh: opts.ghBin !== undefined ? opts.ghBin : findGhBin(), run,
+          projects: hiveOn ? hiveProjectPaths(setup.home) : [],
+          turns: async () => {
+            await refreshUsage();
+            if (usageError) throw new Error(usageError);
+            const owner = sessionOwner(await readAgentLanes(home));
+            return { files: usage.turnFiles(), isAgent: (id) => owner(id) !== undefined, since: Date.now() - ACTIVITY_DAYS * 24 * 3600_000 };
+          },
+        });
+        if (missed.length) console.log(`${new Date().toISOString()} Shadow facts not read yet: ${missed.join("; ")}`);
+      } catch (err) {
+        console.error("comb page: reading shadow facts failed:", err);
+      } finally {
+        gathering = false;
       }
     };
     void follow();

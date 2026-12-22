@@ -56,7 +56,7 @@ export function land(q: QueueItem, pull: PullState, now: Date): void {
   q.landed = `${pull.mergedAt ?? now.toISOString()} ${pull.sha ?? "unknown"}`;
   q.moved = now.toISOString();
   q.told = newsClears(q.told);
-  if (q.pressed && q.status === "open") { q.status = "approved"; q.answered = now.toISOString(); }
+  if (q.pressed && q.status === "open") { q.status = "approved"; q.answered = q.pressed.split(" ")[0]!; }
   q.pressed = q.mergeError = null;
 }
 

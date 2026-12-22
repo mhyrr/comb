@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import { formatAgentList, GREG, listAgents, retypedNote, sendToAgent, startAgent } from "./agents";
 import { human, readCombConfig } from "./config";
+import { inShadow, WHATS } from "./shadow";
 import { findClaudeBin, listLiveSessions } from "./claude";
 import { MODELS } from "./models";
 import { addItem, updateItem, withdrawItem } from "./queue";
@@ -88,6 +89,17 @@ server.registerTool("agent_send", {
   }
 });
 
+/** The shadow record (D36). It is hidden from the page until the card is answered, so it must not be said anywhere else. */
+const shadowFields = (when: string) => ({
+  would: z.enum(["act", "ask"]).optional().describe(
+    `The shadow record: if you were allowed to start this without ${who.name}, would you act, or still ask? ${when} It changes nothing: ` +
+    `the card waits for ${who.name} either way. ${who.Name} must not see it before answering, so write it here and nowhere else: not in the card, a message, a report, log.md, memory, or what you say in your own turn. ` +
+    "Judge honestly; it is scored later against the answer and the outcome.",
+  ),
+  what: z.enum(WHATS).optional().describe("With would: fix (repairs something broken), check (reads and reports, changes nothing), or other (new features, strategy, design)."),
+  would_why: z.string().optional().describe("With would: the reason, in one line."),
+});
+
 server.registerTool("queue_add", {
   description:
     `Put something in front of ${who.name}: a proposal worth doing, a decision that is theirs, work ready for review, ` +
@@ -124,11 +136,15 @@ server.registerTool("queue_add", {
     claim: z.string().optional().describe("With check and due: what should be true later if this was worth doing. Only when there is an honest check; leave all three out otherwise."),
     check: z.string().optional().describe("With claim: the command or measurement that tests it, and the result that means yes."),
     due: z.string().optional().describe("With claim: the day to run the check, YYYY-MM-DD."),
+    ...shadowFields("Required on a proposal during the shadow weeks."),
   },
-}, async ({ kind, title, action, changes, why, project, ticket, model, model_why, on_no, on_redirect, result, claim, check, due }) => {
+}, async ({ kind, title, action, changes, why, project, ticket, model, model_why, on_no, on_redirect, result, claim, check, due, would, what, would_why }) => {
   try {
+    if (process.env.COMB_AGENT && kind === "proposal" && !would && inShadow(readCombConfig())) {
+      throw new Error(`These are the shadow weeks: say what you would do without ${who.name}, in would, what and would_why.`);
+    }
     const from = (await caller()) ?? "unknown";
-    const item = await addItem({ kind, from, title, action, changes, body: why, project, ticket, model, modelWhy: model_why, onNo: on_no, onRedirect: on_redirect, result, claim, check, due });
+    const item = await addItem({ kind, from, title, action, changes, body: why, project, ticket, model, modelWhy: model_why, onNo: on_no, onRedirect: on_redirect, result, claim, check, due, would, what, wouldWhy: would_why });
     return { content: [{ type: "text" as const, text: `Filed ${item.id}. The answer will come to "${from}" as a message.` }] };
   } catch (err) {
     return fail(err);
@@ -159,18 +175,21 @@ server.registerTool("queue_update", {
   description:
     `Report on the work behind a queue card, so approved work is never lost. Give exactly one of: result (what it produced), ` +
     `ready (you checked its PR, you did not build it, and it should merge: the card goes back to ${who.name} with a Merge button), ` +
-    "verified (you checked that it works, and you did not record the result), dropped (it will not finish, and why), or " +
-    "outcome (what the card's later check showed). The card stays under \"Approved, not finished\" until it is verified or dropped.",
+    "hold (you checked its PR and it should not merge as it is), " +
+    "verified (you checked that it works, and you did not record the result), dropped (it will not finish, and why), " +
+    "outcome (what the card's later check showed), or would (the shadow record of an open card that has none). The card stays under \"Approved, not finished\" until it is verified or dropped.",
   inputSchema: {
     id: z.string().describe("The queue item id."),
     result: z.string().optional().describe("A PR link or owner/repo#12, else the commit or report path."),
-    ready: z.string().optional().describe("For an open PR you checked and did not build: what you ran and what it showed, in one or two plain sentences. Needs commit, into and deploys. Do not record it if the PR should not merge."),
-    commit: z.string().optional().describe("With ready: the full 40-character commit you checked. Only this commit can merge."),
+    ready: z.string().optional().describe("For an open PR you checked and did not build: what you ran and what it showed, in one or two plain sentences. Needs commit, into and deploys. If the PR should not merge, record hold instead."),
+    hold: z.string().optional().describe("For an open PR you checked and did not build that should not merge: what is wrong, in one or two plain sentences. Needs commit. Tell the builder too."),
+    commit: z.string().optional().describe("With ready or hold: the full 40-character commit you checked. Only a ready commit can merge."),
     into: z.string().optional().describe("With ready: the branch the PR merges into, which you tested it against, e.g. main."),
     deploys: z.string().optional().describe(`With ready: what the merge puts live for people other than ${who.name}, e.g. 'The live site at example.com'; or "nothing".`),
     verified: z.string().optional().describe("The check you ran and what it showed, in one line. A PR must have merged first."),
     dropped: z.string().optional().describe("Why it will not finish, in one line."),
     outcome: z.string().optional().describe("What the card's check showed on its due day, in one line."),
+    ...shadowFields("For an open card that has no record, such as one comb filed from hive's nightly."),
   },
 }, async ({ id, ...update }) => {
   try {

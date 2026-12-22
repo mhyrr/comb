@@ -14,8 +14,10 @@ import { formatVerify, verifyInbox } from "./inboxverify";
 import { formatMorning, formatNightly, NIGHTLY_EVERY_MS, NIGHTLY_FROM, runMorning, runNightly } from "./nightly";
 import { startPage } from "./page/server";
 import { installPageService, PAGE_PORT } from "./page/service";
+import { readCombConfig } from "./config";
 import { resolveCombHome } from "./paths";
 import { addItem, formatSyncReport, syncAllPrecedents, withdrawItem, type NewItem } from "./queue";
+import { formatScore, score } from "./score";
 import { FOLLOW_EVERY_MS, formatFollow, runFollow } from "./follow";
 import { findGhBin } from "./github";
 import { deadlineRunner, frameGoal, listSwarms, newSwarm, readMeta, readRuns, runSwarm, scanTree, formatReport, swarmsDir } from "./swarm";
@@ -60,6 +62,9 @@ Usage:
                                  what changes for you on go, from your side of the screen
   comb follow [--dry-run]        Check approved work now: which PRs merged, closed or stalled. The page
                                  does this hourly and tells Maya once per event
+  comb score [--from D] [--to D] Compare what agents said they would do without you with what you did
+                                 and what came of it. Days are YYYY-MM-DD; the default is "shadow" in
+                                 config.json. Reads files only; no model runs
   comb queue withdraw <id> "<reason>"
                                  Take an open queue item away without an answer: its work is done
                                  or was taken elsewhere. Nothing reaches hive as a precedent
@@ -168,6 +173,17 @@ async function main(args: string[]): Promise<void> {
     if (rest.length > (dryRun ? 1 : 0)) throw new UsageError(usage);
     const notify = (message: string) => sendToAgent({ name: NIGHTLY_FROM, message });
     console.log(formatFollow(await runFollow({ gh: findGhBin(), dryRun, notify })));
+    return;
+  }
+  if (cmd === "score") {
+    const at = { ...readCombConfig().shadow } as { from?: string; to?: string };
+    for (let i = 0; i < rest.length; i += 2) {
+      const [flag, day] = [rest[i], rest[i + 1]];
+      if ((flag !== "--from" && flag !== "--to") || !/^\d{4}-\d{2}-\d{2}$/.test(day ?? "")) throw new UsageError(usage);
+      at[flag === "--from" ? "from" : "to"] = day;
+    }
+    if (!at.from || !at.to) throw new UsageError('Give --from and --to, or set "shadow" in config.json.');
+    console.log(formatScore(await score({ from: at.from, to: at.to })));
     return;
   }
   if (cmd === "precedents") {

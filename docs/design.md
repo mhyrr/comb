@@ -1002,6 +1002,32 @@ and a briefing. Now comb files them as queue items from Maya (D23).
     press writes no precedent, because it carries no preference. The page
     has no login: a program on this Mac that calls its address can press,
     as it can already answer a card.
+- **D36. Shadow records: what an agent would have done without Greg**
+  (2026-12-22). Before any work may start or merge without him, two weeks of
+  records say how often that would have been right. Nothing acts on them.
+  - When an agent files a card it records `would` (act or ask), `what` (fix,
+    check or other) and one line of reason. While the `shadow` dates in
+    config.json run, comb-mcp refuses an agent's proposal without one. An open card
+    that comb filed itself can get its record through `queue_update`. A
+    record is written once, and never after Greg's answer.
+  - When an agent checks a PR, `ready` also records "would land" for that
+    commit, and the new `hold` records "do not land" and takes the button
+    away. Greg does see a `ready`, because it is what brings the card back.
+    So the landing score says whether the checks were right, not what he
+    would have thought without them.
+  - Records live in `shadow.json` beside item.md. The page reads only
+    item.md, and the live feed shows a queue call by its title. An agent can
+    still say its record in prose; the tool tells it not to.
+  - The hourly follow-up stores the facts a score needs: whether Greg was in
+    the project in the 48 hours before the card (an hour of his own turns, or
+    five commits), the commit that merged, and whether it was reverted within
+    seven days. Scripted sessions and comb's agents are not Greg, and a
+    commit made during an agent's turn is the agent's.
+  - Of one commit's checks, the last one before Greg refused or merged it
+    counts. A later check changes nothing.
+  - `comb score` counts from those files and reads nothing else. It also
+    scores one fixed rule, "act on any fix or check in a project Greg is not
+    in". If an agent's judgment does not beat the rule, use the rule.
 
 ## 11. Open questions
 

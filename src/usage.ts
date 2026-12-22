@@ -454,6 +454,12 @@ export class UsageIndex {
     return [...byId.values()].sort((a, b) => a.end - b.end);
   }
 
+  /** The same turns by the transcript folder they were read from, whose name is the session's directory. A copied turn is in both files. */
+  turnFiles(): { dir: string; turns: TurnRec[] }[] {
+    const root = this.roots.claude.replace(/\/$/, "") + "/";
+    return [...this.entries].filter(([p, e]) => e.turns?.length && p.startsWith(root)).map(([p, e]) => ({ dir: p.slice(root.length).split("/")[0]!, turns: e.turns! }));
+  }
+
   /** Claude Code's tool calls in the last ACTIVITY_DAYS, oldest first, each once (by tool-use id). */
   toolCalls(): ToolRec[] {
     const byId = new Map<string, ToolRec>();
