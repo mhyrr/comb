@@ -12,6 +12,7 @@ import { join } from "node:path";
 
 import { UsageError } from "./errors";
 import { isModel, MODELS, picksModel } from "./models";
+import { isReady } from "./ready";
 import type { MemoryWriter } from "./hive";
 import { getCombPaths } from "./paths";
 
@@ -90,6 +91,18 @@ export type QueueItem = {
   outcome: string | null;
   /** When the card last moved after its answer. Null on cards from before comb followed them, which stay unfollowed. */
   moved: string | null;
+  /** "<iso> <agent>: <what it checked>", by an agent that did not record the result: the PR may merge at `readySha` (D35). */
+  ready: string | null;
+  /** The full commit that was checked. Merge takes this commit or nothing. */
+  readySha: string | null;
+  /** The branch it was checked against, and merges into. */
+  readyInto: string | null;
+  /** What the merge puts live, for people other than Greg. Null: nothing until someone installs it. */
+  deploys: string | null;
+  /** Greg's press on Merge, while its end is not known: "<iso> <sha>". */
+  pressed: string | null;
+  /** Why the last press did not merge. */
+  mergeError: string | null;
   /** What the sweep already told Maya about this card (follow.ts), space separated. */
   told: string | null;
   /** The agent's case: why, its recommendation, the evidence. Markdown. */
@@ -97,7 +110,7 @@ export type QueueItem = {
 };
 
 const FIELDS = ["id", "kind", "from", "title", "action", "changes", "onNo", "onRedirect", "project", "ticket", "model", "modelWhy", "status", "created", "answered", "note", "hiveSync", "withdrawn", "withdrawnBy", "withdrawnWhy",
-  "result", "resultBy", "landed", "verified", "dropped", "claim", "check", "due", "outcome", "moved", "told"] as const;
+  "result", "resultBy", "landed", "verified", "dropped", "claim", "check", "due", "outcome", "ready", "readySha", "readyInto", "deploys", "pressed", "mergeError", "moved", "told"] as const;
 export { picksModel };
 
 /**
@@ -154,6 +167,12 @@ export function parseItem(text: string): QueueItem {
     check: orNull(f.check),
     due: orNull(f.due),
     outcome: orNull(f.outcome),
+    ready: orNull(f.ready),
+    readySha: orNull(f.readySha),
+    readyInto: orNull(f.readyInto),
+    deploys: orNull(f.deploys),
+    pressed: orNull(f.pressed),
+    mergeError: orNull(f.mergeError),
     moved: orNull(f.moved),
     told: orNull(f.told),
     body: m[2]!.trim(),
@@ -212,6 +231,7 @@ export async function addItem(n: NewItem, home?: string, now = new Date()): Prom
   if (bet.some(Boolean) && !bet.every(Boolean)) throw new UsageError("claim, check and due go together: what should be true, how to test it, and the day to test it.");
   if (bet[2] && !isDay(bet[2])) throw new UsageError("due must be a day, YYYY-MM-DD.");
   const result = n.result ? normalResult(n.result) : null;
+  if (result) await oneCard(result, null, home);
   const { queueDir } = getCombPaths(home);
   const stamp = now.toISOString().slice(0, 10);
   let id = `${stamp}-${slug(n.title)}`;
@@ -246,6 +266,12 @@ export async function addItem(n: NewItem, home?: string, now = new Date()): Prom
     check: bet[1]!,
     due: bet[2]!,
     outcome: null,
+    ready: null,
+    readySha: null,
+    readyInto: null,
+    deploys: null,
+    pressed: null,
+    mergeError: null,
     moved: result ? now.toISOString() : null,
     told: null,
     body: n.body?.trim() ?? "",
@@ -253,6 +279,13 @@ export async function addItem(n: NewItem, home?: string, now = new Date()): Prom
   await mkdir(join(queueDir, id, "evidence"), { recursive: true });
   await writeFile(join(queueDir, id, "item.md"), serializeItem(item), "utf-8");
   return item;
+}
+
+/** One piece of work has one card: refuses a PR that another live card already has. GitHub ignores case in names, so this does too. */
+async function oneCard(result: string, self: string | null, home?: string): Promise<void> {
+  if (!pullRef(result)) return;
+  const other = (await listItems(home, Infinity)).find((q) => q.id !== self && q.result?.toLowerCase() === result.toLowerCase() && q.status !== "withdrawn" && (q.status === "open" || isUnfinished(q)));
+  if (other) throw new UsageError(`${result} already has a card: ${other.id}. One piece of work has one card, so report on that one with queue_update${self ? ", and drop this one" : ""}.`);
 }
 
 /** When an item left the open queue: Greg's answer, or its withdrawal. */
@@ -296,6 +329,7 @@ export async function withdrawItem(id: string, reason: string, by: string, home?
   if (!why) throw new UsageError("Give the reason it is withdrawn, in one line.");
   return patchItem(id, (item) => {
     if (item.status === "withdrawn") throw new UsageError(`Already withdrawn: ${item.withdrawnWhy ?? "no reason recorded"}.`);
+    if (item.pressed) throw new UsageError(PRESSED);
     if (item.status !== "open") throw new UsageError(`Greg already answered it (${item.status}), so it stays.`);
     item.status = "withdrawn";
     item.withdrawn = now.toISOString();
@@ -351,18 +385,43 @@ export async function patchItem(id: string, change: (q: QueueItem) => void, home
 /** News about the work clears what Maya was told about it. The card's own check is separate, and is told once. */
 export const newsClears = (told: string | null) => ((told ?? "").split(" ").includes("due") ? "due" : null);
 
-export type CardUpdate = { result?: string; verified?: string; dropped?: string; outcome?: string };
+export type CardUpdate = { result?: string; ready?: string; verified?: string; dropped?: string; outcome?: string; commit?: string; into?: string; deploys?: string };
+
+const PRESSED = "Greg pressed Merge and it has not ended yet. Try again in a few minutes.";
+
+const clearReady = (q: QueueItem) => { q.ready = q.readySha = q.readyInto = q.deploys = q.mergeError = null; };
+
+/** Greg sends a card back that had returned for its merge: nothing merges, and it returns after the next check. */
+export async function sendBack(id: string, note: string, home?: string, now = new Date()): Promise<QueueItem> {
+  return patchItem(id, (q) => {
+    if (q.pressed) throw new UsageError("It is already merging.");
+    if (!isReady(q)) throw new UsageError("This card is not waiting for a merge.");
+    clearReady(q);
+    q.note = note.trim();
+    q.moved = now.toISOString();
+    q.told = newsClears(q.told);
+  }, home);
+}
 
 /** An agent reports on a card's work: what it produced, that it was checked, why it stops, or what the later check showed. */
 export async function updateItem(id: string, u: CardUpdate, by: string, home?: string, now = new Date()): Promise<QueueItem> {
-  const given = (["result", "verified", "dropped", "outcome"] as const).filter((k) => u[k] !== undefined);
-  if (given.length !== 1) throw new UsageError("Give exactly one of result, verified, dropped or outcome.");
+  const given = (["result", "ready", "verified", "dropped", "outcome"] as const).filter((k) => u[k] !== undefined);
+  if (given.length !== 1) throw new UsageError("Give exactly one of result, ready, verified, dropped or outcome.");
+  const into = u.into?.trim().replace(/^(refs\/heads\/|origin\/)/, "") ?? "";
+  const commit = u.commit?.trim().toLowerCase() ?? "";
+  if (u.ready !== undefined) {
+    if (!/^[0-9a-f]{40}$/.test(commit)) throw new UsageError("With ready, give commit: the full 40-character commit you checked.");
+    if (!/^[\w./-]+$/.test(into)) throw new UsageError("With ready, give into: the branch the PR merges into, which you tested it against.");
+    if (!oneLine(u.deploys ?? "")) throw new UsageError("With ready, give deploys: what the merge puts live for other people, or \"nothing\".");
+  } else if (u.commit !== undefined || u.into !== undefined || u.deploys !== undefined) throw new UsageError("commit, into and deploys go only with ready.");
+  if (u.result !== undefined) await oneCard(normalResult(u.result) ?? "", id, home);
   const text = oneLine(u[given[0]!]!).slice(0, 300);
   if (!text) throw new UsageError(`Say something in ${given[0]}.`);
   const who = oneLine(by) || "unknown";
   const stamped = `${now.toISOString()} ${who}: ${text}`;
   return patchItem(id, (q) => {
     if (q.status === "declined") throw new UsageError("Greg said not now to this card, so there is no work to report.");
+    if (q.pressed && (u.result !== undefined || u.ready !== undefined || u.dropped !== undefined)) throw new UsageError(PRESSED);
     if (u.outcome !== undefined) {
       if (!q.due) throw new UsageError("This card has no claim to check, so it takes no outcome.");
       q.outcome = stamped;
@@ -372,6 +431,18 @@ export async function updateItem(id: string, u: CardUpdate, by: string, home?: s
       q.result = normalResult(u.result);
       q.resultBy = who;
       q.landed = q.verified = q.dropped = null;
+      clearReady(q);
+    } else if (u.ready !== undefined) {
+      if (!q.result || !pullRef(q.result)) throw new UsageError("Only a PR can be ready to merge. Record the PR as the result first.");
+      if (q.landed) throw new UsageError(`${q.result} already merged. Record verified instead.`);
+      if (q.status === "withdrawn") throw new UsageError("This card was withdrawn, so it cannot come back to Greg.");
+      if (who === "unknown") throw new UsageError("comb cannot tell who you are, so it cannot record you as the one who checked this.");
+      if (q.resultBy === who) throw new UsageError(`${who} recorded this result, so another agent must check it.`);
+      q.ready = stamped;
+      q.readySha = commit;
+      q.readyInto = into;
+      q.deploys = /^(no|none|nothing)\.?$/i.test(oneLine(u.deploys!)) ? null : oneLine(u.deploys!).slice(0, 300);
+      q.mergeError = q.dropped = null;
     } else if (u.verified !== undefined) {
       if (!q.result) throw new UsageError("Record the result first: there is nothing to check yet.");
       if (who === "unknown") throw new UsageError("comb cannot tell who you are, so it cannot record you as the one who checked this.");
@@ -407,7 +478,8 @@ export function answerMessage(item: QueueItem, answer: Answer, note: string | nu
 function followUp(item: QueueItem): string {
   if (item.kind !== "proposal" && item.kind !== "review") return "";
   return `\n\nThe card stays open under "Approved, not finished" until its result is checked. Record the result on ${item.id} with queue_update ` +
-    "(a PR, a commit or a report); an agent that did not do the work then records the check. If it will not finish, record why.";
+    "(a PR, a commit or a report). For a PR, an agent that did not do the work checks it and records ready: the card then comes back to Greg with a Merge button. " +
+    "Do not file a second card for the merge. After it lands, or for other work, that agent records verified. If it will not finish, record why.";
 }
 
 /** Where a precedent goes in hive memory, and through what. Null when hive is off (D24). */
@@ -435,6 +507,7 @@ export async function recordAnswer(
   let proposedModel: string | null = null;
   const item = await patchItem(id, (q) => {
     // A withdrawal is not an answer: Greg's answer, if it raced the sweep, still counts and replaces it.
+    if (q.pressed) throw new UsageError("It is already merging.");
     if (q.status !== "open" && q.status !== "withdrawn") throw new UsageError(`Already answered (${q.status}).`);
     q.withdrawn = q.withdrawnBy = q.withdrawnWhy = null;
     proposedModel = q.model;
@@ -442,6 +515,7 @@ export async function recordAnswer(
     q.answered = now.toISOString();
     q.moved = q.answered;
     q.told = newsClears(q.told);
+    if (answer !== "go") clearReady(q);
     if (answer === "redirect") q.verified = null; // a check of the old work says nothing about the new
     q.note = note?.trim() || null;
     if (answer === "go" && model) q.model = model;

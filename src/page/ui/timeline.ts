@@ -7,6 +7,7 @@
  * color is never the only signal. Pure: no DOM, so tests run it.
  */
 import type { QueueItem } from "../../queue";
+import { waitingSince, waitsOnGreg } from "../../ready";
 import type { Lane, Mark, Span, Timeline } from "../../timeline";
 import type { AgentNode, SessionNode } from "../state";
 import { esc } from "./md";
@@ -34,8 +35,8 @@ const HEX = "M11 1.5 20.5 7v10L11 22.5 1.5 17V7z";
 /** An agent's state now, in words, from the snapshot and the open queue. */
 export function laneState(lane: Lane, c: TimelineCtx): LaneState {
   const node = c.agents.find((a) => a.name === lane.name);
-  const open = c.queue.filter((q) => q.status === "open" && q.from === lane.name);
-  const oldest = (qs: typeof open) => span(c.now - Math.min(...qs.map((q) => Date.parse(q.created))));
+  const open = c.queue.filter((q) => waitsOnGreg(q) && q.from === lane.name);
+  const oldest = (qs: typeof open) => span(c.now - Math.min(...qs.map((q) => Date.parse(waitingSince(q)))));
   const blockers = open.filter((q) => q.kind === "blocker");
   const asks = open.filter((q) => q.kind !== "blocker");
   if (node?.activity === "working") {

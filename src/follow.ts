@@ -7,14 +7,17 @@
  * answer, comb does not guess what the PR did.
  */
 import { runProcess, type Run } from "./claude";
-import { GH_TIMEOUT_MS, plainEnv, withTimeout } from "./github";
+import { land, readPull, type PullState } from "./merge";
 import { isUnfinished, listItems, newsClears, patchItem, pullRef, type QueueItem } from "./queue";
+import { isReady } from "./ready";
 
 export const SILENT_AFTER_MS = 48 * 3600_000;
 export const FOLLOW_EVERY_MS = 60 * 60_000;
 
-type PullState = { state: "OPEN" | "CLOSED" | "MERGED"; mergedAt: string | null; sha: string | null };
-export type FollowEvent = "merged" | "closed" | "silent" | "unchecked" | "due";
+/** How long a press on Merge may take before the sweep reads the PR and settles it. */
+export const PRESS_MAX_MS = 10 * 60_000;
+
+export type FollowEvent = "merged" | "closed" | "changed" | "refused" | "silent" | "unchecked" | "due";
 export type FollowLine = { id: string; title: string; event: FollowEvent; text: string; result: string | null };
 export type FollowReport = { dryRun: boolean; followed: number; events: FollowLine[]; failed: string[]; outcome: string };
 
@@ -29,21 +32,29 @@ export type FollowOpts = {
   timeoutMs?: number;
 };
 
-async function readPull(gh: string, repo: string, number: number, run: Run, ms: number): Promise<PullState> {
-  const res = await withTimeout(run([gh, "pr", "view", String(number), "-R", repo, "--json", "state,mergedAt,mergeCommit"], { cwd: process.cwd(), env: plainEnv() }), ms, `gh timed out after ${ms / 1000}s`);
-  if (res.code !== 0) throw new Error(res.stderr.trim().split("\n")[0] || `gh exited ${res.code}`);
-  const p = JSON.parse(res.stdout) as { state?: string; mergedAt?: string | null; mergeCommit?: { oid?: string } | null };
-  if (p.state !== "OPEN" && p.state !== "CLOSED" && p.state !== "MERGED") throw new Error(`unknown PR state ${String(p.state)}`);
-  return { state: p.state, mergedAt: p.mergedAt ?? null, sha: p.mergeCommit?.oid ?? null };
-}
-
-const wasTold = (q: QueueItem, e: FollowEvent) => (q.told ?? "").split(" ").includes(e);
+/** In `told`: his press was his go on an unanswered card, and nobody has passed that to the filer. */
+const OWES_GO = "owes-go";
+const wasTold = (q: QueueItem, e: FollowEvent | typeof OWES_GO) => (q.told ?? "").split(" ").includes(e);
 const localDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 /** What Maya should hear about this card now, if anything new. */
 function eventOf(q: QueueItem, pull: PullState | null | undefined, now: Date): { event: FollowEvent; text: string } | null {
   if (q.due && !q.outcome && q.due <= localDay(now) && q.moved && q.status !== "open" && q.status !== "declined" && !q.dropped && !wasTold(q, "due")) {
     return { event: "due", text: `its check is due. Claim: ${q.claim}. Check: ${q.check}. Run it and record the outcome with queue_update.` };
+  }
+  const changed = !q.ready && q.readySha && !q.landed && pull?.state !== "CLOSED";
+  if (changed && !wasTold(q, "changed") && (q.status === "open" || isUnfinished(q))) {
+    return { event: "changed", text: `${q.result} changed after it was checked (new commits, or another base branch), so its Merge button is gone. Have an agent that did not build it check it as it is now, then record ready again.` };
+  }
+  if (q.status === "open" && pull?.state === "CLOSED" && !wasTold(q, "closed")) {
+    return { event: "closed", text: `${q.result} was closed without merging, and its card still waits on Greg. Withdraw the card, or record the PR that replaced it.` };
+  }
+  if (q.pressed && pull === null && !wasTold(q, "silent") && now.getTime() - Date.parse(q.pressed.split(" ")[0]!) >= PRESS_MAX_MS) {
+    return { event: "silent", text: `Greg pressed Merge on ${q.result}, and GitHub has not been able to show since whether it merged. Look at the PR.` };
+  }
+  if (q.mergeError && q.ready && !wasTold(q, "refused")) return { event: "refused", text: `Greg pressed Merge on ${q.result}, and it did not merge: ${q.mergeError}. Clear the cause; if the commit changes, have it checked again.` };
+  if (q.status === "open" && q.moved && pull === null && !wasTold(q, "silent") && now.getTime() - Date.parse(q.moved) >= SILENT_AFTER_MS) {
+    return { event: "silent", text: `GitHub could not show ${q.result}, and its card has waited on Greg for two days. Check that it is the right PR.` };
   }
   if (!isUnfinished(q)) return null;
   const still = now.getTime() - Date.parse(q.moved!) >= SILENT_AFTER_MS;
@@ -54,6 +65,7 @@ function eventOf(q: QueueItem, pull: PullState | null | undefined, now: Date): {
   if (pull?.state === "CLOSED") {
     return wasTold(q, "closed") ? null : { event: "closed", text: `${q.result} was closed without merging. Find out where the work went, then record a new result or drop it.` };
   }
+  if (q.pressed || isReady(q)) return null; // it waits on Greg, not on an agent
   if (!still || wasTold(q, "silent")) return null;
   return { event: "silent", text: !q.result ? "approved, but no result has been recorded for two days."
     : pull === null ? `nothing new on this card for two days, and GitHub could not show ${q.result} just now. Check that it is the right PR.`
@@ -73,7 +85,7 @@ export async function runFollow(o: FollowOpts): Promise<FollowReport> {
     if (!pr || pulls.has(pr.ref)) continue;
     try {
       if (!o.gh) throw new Error("gh is not installed");
-      pulls.set(pr.ref, await readPull(o.gh, pr.repo, pr.number, run, o.timeoutMs ?? GH_TIMEOUT_MS));
+      pulls.set(pr.ref, await readPull(o.gh, pr.repo, pr.number, run, o.timeoutMs));
     } catch (err) {
       pulls.set(pr.ref, null);
       report.failed.push(`${pr.ref}: ${err instanceof Error ? err.message : String(err)}`);
@@ -83,12 +95,13 @@ export async function runFollow(o: FollowOpts): Promise<FollowReport> {
   for (const seen of cards) {
     const pull = seen.result ? pulls.get(seen.result) : undefined;
     let q = seen;
-    if (pull?.state === "MERGED" && !seen.landed) {
-      const land = (c: QueueItem) => {
+    const pressing = seen.pressed && now.getTime() - Date.parse(seen.pressed.split(" ")[0]!) < PRESS_MAX_MS; // the page is still on it
+    if (pull?.state === "MERGED" && !seen.landed && !pressing) {
+      const settle = (c: QueueItem) => {
         if (c.result !== seen.result || c.landed) return; // someone recorded a new result meanwhile
-        c.landed = `${pull.mergedAt ?? now.toISOString()} ${pull.sha ?? "unknown"}`;
-        c.moved = now.toISOString();
-        c.told = newsClears(c.told);
+        const owes = c.pressed && c.status === "open";
+        land(c, pull, now); // his press, if there was one, is his answer; else the card leaves
+        if (owes) c.told = [c.told, OWES_GO].filter(Boolean).join(" ");
         if (c.status === "open") {
           c.status = "withdrawn";
           c.withdrawn = now.toISOString();
@@ -96,15 +109,32 @@ export async function runFollow(o: FollowOpts): Promise<FollowReport> {
           c.withdrawnWhy = `${c.result} merged on GitHub`;
         }
       };
-      if (dryRun) land((q = { ...seen }));
-      else q = await patchItem(seen.id, land, o.home);
+      if (dryRun) settle((q = { ...seen }));
+      else q = await patchItem(seen.id, settle, o.home);
     }
     if (pull?.state === "OPEN" && wasTold(q, "closed")) {
       const reopen = (c: QueueItem) => { if (c.result === seen.result) { c.told = newsClears(c.told); c.moved = now.toISOString(); } };
       if (dryRun) reopen((q = { ...q }));
       else q = await patchItem(seen.id, reopen, o.home);
     }
+    if (pull && pull.state !== "MERGED" && (q.pressed || q.ready)) {
+      const check = (c: QueueItem) => {
+        if (c.result !== seen.result || c.readySha !== seen.readySha) return;
+        if (c.pressed && now.getTime() - Date.parse(c.pressed.split(" ")[0]!) >= PRESS_MAX_MS) {
+          c.pressed = null;
+          c.mergeError = "ten minutes after the press, GitHub still shows the PR open. comb did not try again";
+          c.told = newsClears(c.told);
+        }
+        if (c.pressed) return; // still merging: leave it alone
+        if (pull.state === "CLOSED") c.ready = c.readySha = c.readyInto = c.deploys = c.mergeError = null;
+        else if (pull.head !== c.readySha || pull.base !== c.readyInto) c.ready = null; // readySha stays, so eventOf can tell Maya
+      };
+      if (dryRun) check((q = { ...q }));
+      else q = await patchItem(seen.id, check, o.home);
+    }
     const e = eventOf(q, pull, now);
+    // The page tells the filer after a press it saw end. This press ended unseen, so Maya passes it on.
+    if (e?.event === "merged" && wasTold(q, OWES_GO)) e.text += ` Greg's press was also his go on this card, and ${q.from} has not heard it: ${q.action}`;
     if (e) report.events.push({ id: q.id, title: q.title, result: q.result, ...e });
   }
 

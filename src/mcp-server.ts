@@ -158,11 +158,16 @@ server.registerTool("queue_withdraw", {
 server.registerTool("queue_update", {
   description:
     `Report on the work behind a queue card, so approved work is never lost. Give exactly one of: result (what it produced), ` +
+    `ready (you checked its PR, you did not build it, and it should merge: the card goes back to ${who.name} with a Merge button), ` +
     "verified (you checked that it works, and you did not record the result), dropped (it will not finish, and why), or " +
     "outcome (what the card's later check showed). The card stays under \"Approved, not finished\" until it is verified or dropped.",
   inputSchema: {
     id: z.string().describe("The queue item id."),
     result: z.string().optional().describe("A PR link or owner/repo#12, else the commit or report path."),
+    ready: z.string().optional().describe("For an open PR you checked and did not build: what you ran and what it showed, in one or two plain sentences. Needs commit, into and deploys. Do not record it if the PR should not merge."),
+    commit: z.string().optional().describe("With ready: the full 40-character commit you checked. Only this commit can merge."),
+    into: z.string().optional().describe("With ready: the branch the PR merges into, which you tested it against, e.g. main."),
+    deploys: z.string().optional().describe(`With ready: what the merge puts live for people other than ${who.name}, e.g. 'The live site at example.com'; or "nothing".`),
     verified: z.string().optional().describe("The check you ran and what it showed, in one line. A PR must have merged first."),
     dropped: z.string().optional().describe("Why it will not finish, in one line."),
     outcome: z.string().optional().describe("What the card's check showed on its due day, in one line."),

@@ -9,6 +9,7 @@
  * Keys do nothing while a text field has focus, or with a modifier held.
  */
 import type { QueueItem } from "../../queue";
+import { waitsOnGreg } from "../../ready";
 import { esc } from "./md";
 
 export type Consequence = { label: "Go" | "Not now" | "Redirect"; text: string; filer: boolean };
@@ -37,13 +38,13 @@ export function cardLead(q: Pick<QueueItem, "action" | "onNo" | "onRedirect" | "
 }
 
 /**
- * The queue's three lists: open cards, Greg's answers, and withdrawn items
+ * The queue's three lists: cards that wait on Greg, his answers, and withdrawn items
  * (TK-008). A withdrawal is not an answer, so it never shows as one.
  */
-export function splitQueue<T extends Pick<QueueItem, "status">>(queue: T[]): { open: T[]; answered: T[]; withdrawn: T[] } {
+export function splitQueue<T extends Parameters<typeof waitsOnGreg>[0]>(queue: T[]): { open: T[]; answered: T[]; withdrawn: T[] } {
   return {
-    open: queue.filter((q) => q.status === "open"),
-    answered: queue.filter((q) => q.status !== "open" && q.status !== "withdrawn"),
+    open: queue.filter(waitsOnGreg),
+    answered: queue.filter((q) => !waitsOnGreg(q) && q.status !== "withdrawn"),
     withdrawn: queue.filter((q) => q.status === "withdrawn"),
   };
 }
@@ -82,6 +83,25 @@ export function stepCard(ids: string[], current: string | null, move: 1 | -1 | 0
   const at = current ? ids.indexOf(current) : -1;
   if (at < 0) return ids[0]!;
   return ids[Math.max(0, Math.min(ids.length - 1, at + move))]!;
+}
+
+/**
+ * The top of a card whose PR is checked and ready (D35): what the merge puts
+ * live first, when it does, then what was checked, then what each button does.
+ */
+export function mergeLead(q: Pick<QueueItem, "status" | "result" | "ready" | "readySha" | "readyInto" | "deploys" | "from" | "onNo">, who: (name: string) => string): string {
+  const m = (q.ready ?? "").match(/^\S+ (.+?): (.*)$/);
+  const url = pullUrl(q);
+  const pr = url ? `<a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(q.result!)}</a>` : esc(q.result ?? "");
+  const name = esc(who(q.from));
+  const live = q.deploys ? `<p class="qchanges qlive"><b>Merging puts this live</b><span>${esc(q.deploys)}</span></p>` : "";
+  const line = (label: string, html: string, quiet = false) => `<li><b>${label}</b><span${quiet ? ' class="qdefault"' : ""}>${html}</span></li>`;
+  return `${live}<ul class="qout" aria-label="What was checked, and what each answer does">${[
+    line("Checked", `${esc(m?.[2] ?? q.ready ?? "")} <span class="qdefault">${m ? `By ${esc(who(m[1]!))}.` : ""}</span>`),
+    line("Merge", `Merges ${pr} into ${esc(q.readyInto ?? "")} at the checked commit, ${esc((q.readySha ?? "").slice(0, 7))}.`),
+    ...(q.status === "open" ? [line("Not now", q.onNo ? esc(q.onNo) : `Nothing merges. ${name} hears your reason.`, !q.onNo)] : []),
+    line("Redirect", `Nothing merges. ${name} gets your instruction, and the card comes back after the next check.`, true),
+  ].join("")}</ul>`;
 }
 
 /** The GitHub page of a card's PR, or null when its result is not one. */

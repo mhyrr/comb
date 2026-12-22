@@ -161,6 +161,15 @@ test("rule 1: a closed or done ticket withdraws its pick, and any card filed bef
   expect(await readItem(p1.id, home)).toMatchObject({ status: "withdrawn", withdrawnBy: "sweep", withdrawnWhy: "TK-1 is closed", withdrawn: iso(NOW) });
 });
 
+test("a card with a PR is not swept by its ticket: the PR says when it is over (D35)", async () => {
+  await ticket("acme-api", "TK-1", "closed", hoursAgo(1));
+  const card = { kind: "review", from: "maya", title: "Review TK-1", action: "Merge it.", project: "acme-api", ticket: "TK-1" };
+  const pr = await addItem({ ...card, result: "o/acme-api#6" }, home, hoursAgo(5));
+  const report = await addItem({ ...card, result: "reports/tk-1.md" }, home, hoursAgo(5));
+  expect((await sweep()).withdrawn.map((l) => l.id)).toEqual([report.id]);
+  expect(await status(pr.id)).toBe("open");
+});
+
 test("rule 2: an in_progress ticket withdraws its pick, not another agent's card, and is not filed again", async () => {
   await ticket("contentdash", "TK-002", "in_progress", hoursAgo(1));
   const p = await pick("contentdash", "TK-002", hoursAgo(60));

@@ -12,6 +12,7 @@ import { isBusy, isEnded, isScripted, type LiveSession } from "../claude";
 import { DEFAULT_FOLD_AFTER_HOURS, readCombConfig, userLabel, type UserLabel } from "../config";
 import { projectForDir } from "../hive";
 import { closedAt, isUnfinished, listItems, type QueueItem } from "../queue";
+import { isReady, waitsOnGreg } from "../ready";
 import { parseLines, settle, transcriptPath, type FeedEvent } from "../transcript";
 
 export type Activity = "working" | "waiting" | "asleep";
@@ -76,7 +77,7 @@ export type Snapshot = {
   mine: SessionNode[];
   /** Live background sessions that are not comb agents. */
   others: SessionNode[];
-  /** Open queue items, then ones answered in the last day. */
+  /** What waits on Greg (open cards, and PRs ready to merge), then ones answered in the last day. */
   queue: QueueItem[];
   /** Approved work nobody has checked or dropped yet, the longest unmoved first. */
   unfinished: QueueItem[];
@@ -177,8 +178,8 @@ export async function buildSnapshot(opts: BuildOpts): Promise<Snapshot> {
   others.sort(recent);
 
   const cards = await listItems(home, Infinity).catch(() => []);
-  const queue = cards.filter((q) => q.status === "open" || now - Date.parse(closedAt(q) ?? "") < DAY_MS);
-  const unfinished = cards.filter(isUnfinished).sort((a, b) => (a.moved ?? "").localeCompare(b.moved ?? ""));
+  const queue = cards.filter((q) => waitsOnGreg(q) || now - Date.parse(closedAt(q) ?? "") < DAY_MS);
+  const unfinished = cards.filter((q) => isUnfinished(q) && !isReady(q)).sort((a, b) => (a.moved ?? "").localeCompare(b.moved ?? ""));
   return {
     at: new Date().toISOString(), user, hive: opts.hive ?? false, defaultModel: config.defaultModel,
     agents, mine, others, queue, unfinished, error: opts.liveError ?? null,

@@ -44,6 +44,9 @@ comb is the work layer: Claude Code background agents, best with hive
 - `src/follow.ts`: follows approved cards to an outcome (D34), hourly from the
   page server and by hand with `comb follow`. Reads PRs with `gh`, wakes Maya once
   per event, never merges.
+- `src/merge.ts`: Greg's press on Merge (D35): the press, then one `gh pr merge`
+  of the checked commit, then the result. Only `src/page/server.ts` may import
+  `pressMerge`. `src/ready.ts` says which cards wait on Greg (no Node imports).
 - `src/agents.ts`: workspaces, the start path, the core contract.
 - `src/claude.ts`: the Claude Code adapter (`--bg`, `claude agents --json`,
   `deliverMessage`: the inbox, else the Haiku relay, flagged).
