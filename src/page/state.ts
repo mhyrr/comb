@@ -8,7 +8,7 @@ import { open, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { agentDir, GREG, readAgentSession, type AgentSession } from "../agents";
-import { isBusy, isEnded, type LiveSession } from "../claude";
+import { isBusy, isEnded, isScripted, type LiveSession } from "../claude";
 import { DEFAULT_FOLD_AFTER_HOURS, readCombConfig, userLabel, type UserLabel } from "../config";
 import { projectForDir } from "../hive";
 import { listItems, type QueueItem } from "../queue";
@@ -148,6 +148,8 @@ export async function buildSnapshot(opts: BuildOpts): Promise<Snapshot> {
     // An older session that shares an agent's name is that agent's past.
     if (row.kind === "background" && names.includes(row.name)) continue;
     const kind = row.kind === "interactive" ? "interactive" : "background";
+    // A script's `claude -p` runs are nobody's sessions; dozens at once would bury the user's own.
+    if (kind === "interactive" && isScripted(row, opts.claudeHome)) continue;
     const tail = await tailNow(transcriptPath(row.cwd, row.sessionId, opts.claudeHome), kind === "interactive" ? GREG : "comb", row.cwd);
     const recent = label(tail);
     const node: SessionNode = {
