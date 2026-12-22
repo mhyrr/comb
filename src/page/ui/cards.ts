@@ -83,3 +83,19 @@ export function stepCard(ids: string[], current: string | null, move: 1 | -1 | 0
   if (at < 0) return ids[0]!;
   return ids[Math.max(0, Math.min(ids.length - 1, at + move))]!;
 }
+
+/** The GitHub page of a card's PR, or null when its result is not one. */
+export function pullUrl(q: Pick<QueueItem, "result">): string | null {
+  const m = (q.result ?? "").match(/^([\w.-]+\/[\w.-]+)#(\d+)$/);
+  return m ? `https://github.com/${m[1]}/pull/${m[2]}` : null;
+}
+
+/** Where approved work stands, in a few words. */
+export function stageOf(q: Pick<QueueItem, "result" | "landed" | "told">): string {
+  const told = (q.told ?? "").split(" ");
+  if (q.landed) return "Merged, not checked";
+  if (told.includes("closed")) return "Closed without merging";
+  if (told.includes("silent")) return "Stalled";
+  if (!q.result) return "Under way";
+  return pullUrl(q) ? "PR open" : "Done, not checked";
+}
