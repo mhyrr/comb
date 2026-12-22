@@ -273,6 +273,7 @@ export async function runSwarm(dir: string, opts: RunOpts, deps: SwarmDeps): Pro
   let started = 0;
   let idle = 0; // agents in a row that found nothing to do
   let spent = 0;
+  let ended = 0;
   let stop: StopReason;
 
   const launch = (agent: string) => {
@@ -293,16 +294,19 @@ export async function runSwarm(dir: string, opts: RunOpts, deps: SwarmDeps): Pro
       idle = run.outcome === "nothing" || run.outcome === "error" || run.outcome === "?" ? idle + 1 : 0;
       log(`${agent}  ${run.outcome.padEnd(11)} ${run.problem}  ${run.minutes}m${run.usd === null ? "" : `  $${run.usd.toFixed(2)}`}${run.error ? `  (${run.error.split("\n")[0]})` : ""}`);
     })().catch((e: unknown) => { idle++; log(`${agent}  failed to start: ${e instanceof Error ? e.message : e}`); })
-      .finally(() => { active.delete(agent); unclaimed.delete(agent); });
+      .finally(() => { ended++; active.delete(agent); unclaimed.delete(agent); });
     active.set(agent, job);
   };
 
   try {
     for (;;) {
+      const before = ended;
       let root = await scanTree(dir);
       const freed = await freeClaims(dir, root, new Set(active.keys()), ours, now());
       if (freed.length) root = await scanTree(dir);
       for (const p of flatten(root)) if (p.claim) unclaimed.delete(p.claim.agent);
+
+      if (ended !== before) continue; // an agent ended during the scan, so what it wrote may be missing: look again
 
       if (root.state === "done") { stop = "done"; break; }
       const open = pickable(root).length - unclaimed.size;
