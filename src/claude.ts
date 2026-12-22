@@ -205,6 +205,20 @@ export function parseBackgrounded(stdout: string): string | null {
   return m ? m[1]! : null;
 }
 
+/**
+ * Runs a `claude --bg` command and returns the new session's id. The session
+ * may exist even when this throws, so a caller that must not leave one behind
+ * looks for it by name.
+ */
+export async function launchBackground(argv: string[], cwd: string, run: Run = runProcess): Promise<string> {
+  const res = await run(argv, { cwd, env: childEnv() });
+  const out = `${res.stdout}\n${res.stderr}`;
+  if (/not trusted/i.test(out)) throw new NotTrustedError(cwd);
+  const id = parseBackgrounded(out);
+  if (res.code !== 0 || !id) throw new Error(`claude --bg failed (exit ${res.code}): ${out.trim()}`);
+  return id;
+}
+
 export type Started = { id: string; sessionId: string; cwd: string };
 
 /** Claude Code refused to start in `cwd` because its trust prompt was never accepted there. */
@@ -221,15 +235,7 @@ export async function startBackground(
   run: Run = runProcess,
   wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
 ): Promise<Started> {
-  const res = await run(buildStartArgv(claude, spec), { cwd: spec.cwd, env: childEnv() });
-  const out = `${res.stdout}\n${res.stderr}`;
-  if (/not trusted/i.test(out)) {
-    throw new NotTrustedError(spec.cwd);
-  }
-  const id = parseBackgrounded(out);
-  if (res.code !== 0 || !id) {
-    throw new Error(`claude --bg failed (exit ${res.code}): ${out.trim()}`);
-  }
+  const id = await launchBackground(buildStartArgv(claude, spec), spec.cwd, run);
   // The session shows up in `claude agents` a moment after --bg returns. A
   // session that dies at once only appears under --all, as "failed".
   for (let attempt = 0; attempt < 20; attempt++) {
