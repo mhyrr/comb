@@ -41,6 +41,8 @@ export type CombConfig = {
   foldAfterHours: number;
   /** Show bot PRs (Dependabot and the like) on the Now tab's PR strip, one badge per repo. Off unless set to true. */
   pullsShowBots: boolean;
+  /** The shadow weeks (D36), days YYYY-MM-DD, both included. While they run, an agent's proposal needs its shadow record. */
+  shadow: { from: string; to: string } | null;
 };
 
 /** The page folds finished work after one idle day unless foldAfterHours says otherwise. */
@@ -84,6 +86,10 @@ export function readCombConfig(home: string = resolveCombHome(), onError?: (msg:
   const fold = raw.foldAfterHours;
   const foldOk = typeof fold === "number" && Number.isFinite(fold) && fold > 0;
   if (fold !== undefined && !foldOk) onError?.(`"foldAfterHours" must be a positive number; using ${DEFAULT_FOLD_AFTER_HOURS}`);
+  const w = raw.shadow as { from?: unknown; to?: unknown } | null | undefined;
+  const day = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
+  const shadow = w && day(w.from) && day(w.to) && w.from <= w.to ? { from: w.from, to: w.to } : null;
+  if (w && !shadow) onError?.('"shadow" must be { "from": "YYYY-MM-DD", "to": "YYYY-MM-DD" }; leaving it off');
   return {
     userName: str(raw.userName),
     hive,
@@ -92,6 +98,7 @@ export function readCombConfig(home: string = resolveCombHome(), onError?: (msg:
     defaultModel: isModel(raw.defaultModel) ? raw.defaultModel : DEFAULT_MODEL,
     foldAfterHours: foldOk ? fold : DEFAULT_FOLD_AFTER_HOURS,
     pullsShowBots: raw.pullsShowBots === true,
+    shadow,
   };
 }
 
