@@ -13,7 +13,7 @@ import { runProcess, type Run } from "./claude";
 import { GH_TIMEOUT_MS, plainEnv, withTimeout } from "./github";
 import { readPull } from "./merge";
 import { listItems, pullRef, type QueueItem } from "./queue";
-import { localDay, patchShadow, readShadow, type Shadow } from "./shadow";
+import { patchShadow, readShadow, type Shadow } from "./shadow";
 import type { TurnRec } from "./usage";
 
 const HOUR = 3600_000;
@@ -26,15 +26,20 @@ export const IN_COMMITS = 5;
 /** The folder name Claude Code gives a directory's transcripts. */
 const slugOf = (path: string) => path.replace(/[^A-Za-z0-9]/g, "-");
 
-/** Minutes of Greg's own turns in `path` between two times. Scripts and comb's agents are not Greg. Overlapping turns count once. */
-export function minutesIn(path: string, others: string[], files: { dir: string; turns: TurnRec[] }[], isAgent: (session: string) => boolean, from: number, to: number): number {
+type Files = { dir: string; turns: TurnRec[] }[];
+type IsAgent = (session: string) => boolean;
+
+/** The turns that ran in `path` or a worktree of it, and not in another project whose folder name starts the same. */
+function turnsIn(path: string, others: string[], files: Files): TurnRec[] {
   const slug = slugOf(path);
   const under = (dir: string, s: string) => dir === s || dir.startsWith(`${s}-`);
-  // A project inside another, or whose name starts with this one's, has the longer folder name.
   const longer = others.map(slugOf).filter((s) => s.length > slug.length && under(s, slug));
-  const spans = files
-    .filter((f) => under(f.dir, slug) && !longer.some((s) => under(f.dir, s)))
-    .flatMap((f) => f.turns)
+  return files.filter((f) => under(f.dir, slug) && !longer.some((s) => under(f.dir, s))).flatMap((f) => f.turns);
+}
+
+/** Minutes of Greg's own turns in `path` between two times. Scripts and comb's agents are not Greg. Overlapping turns count once. */
+export function minutesIn(path: string, others: string[], files: Files, isAgent: IsAgent, from: number, to: number): number {
+  const spans = turnsIn(path, others, files)
     .filter((t) => !t.sdk && !isAgent(t.session))
     .map((t) => [Math.max(from, t.end - t.ms), Math.min(to, t.end)] as const)
     .filter(([s, e]) => e > s)
@@ -48,6 +53,14 @@ export function minutesIn(path: string, others: string[], files: { dir: string; 
   return Math.round(sum / 60_000);
 }
 
+/** Commits (their times, in ms) that no agent made: agents commit under Greg's name, so one made during an agent's turn here, and not during one of his, is the agent's. */
+export function ownCommits(times: number[], turns: TurnRec[], isAgent: IsAgent): number {
+  const at = (t: TurnRec, ms: number) => ms >= t.end - t.ms - 1000 && ms <= t.end + 1000; // git keeps whole seconds
+  const agent = turns.filter((t) => t.sdk || isAgent(t.session));
+  const his = turns.filter((t) => !t.sdk && !isAgent(t.session));
+  return times.filter((ms) => !agent.some((t) => at(t, ms)) || his.some((t) => at(t, ms))).length;
+}
+
 export type FactOpts = {
   home?: string;
   gh: string | null;
@@ -55,7 +68,7 @@ export type FactOpts = {
   now?: Date;
   projects: { name: string; path: string }[];
   /** Every session's turns by transcript folder (UsageIndex.turnFiles), read only when a card needs them. */
-  turns: () => Promise<{ files: { dir: string; turns: TurnRec[] }[]; isAgent: (session: string) => boolean; since: number }>;
+  turns: () => Promise<{ files: Files; isAgent: IsAgent; since: number }>;
 };
 
 /** Fills in the facts that are missing and can be known now. One that cannot be read stays missing and is tried again next hour. */
@@ -79,30 +92,39 @@ export async function gatherFacts(o: FactOpts): Promise<string[]> {
       if (s.filing && !s.gregIn && project && existsSync(project.path)) turns ??= await o.turns();
       if (s.filing && !s.gregIn && project && existsSync(project.path) && turns && to - BEFORE_MS >= turns.since) {
         const minutes = minutesIn(project.path, o.projects.map((p) => p.path), turns.files, turns.isAgent, to - BEFORE_MS, to);
-        // Agents commit on worktree branches, and their work reaches main as merges; what is left is Greg's.
-        const log = !existsSync(join(project.path, ".git")) ? "" : await call(["git", "-C", project.path, "log", "--exclude=refs/heads/worktree-*", "--exclude=refs/remotes/origin/worktree-*", "--all", "--first-parent", "--no-merges",
-          `--since=${iso(to - BEFORE_MS)}`, `--until=${iso(to)}`, "--format=%H"], project.path);
-        const commits = new Set(log.split("\n").filter(Boolean)).size;
+        const git = (...args: string[]) => call(["git", "-C", project.path, ...args], project.path);
+        let commits = 0;
+        if (existsSync(join(project.path, ".git"))) {
+          const email = (await git("config", "--default", "", "user.email")).trim();
+          // --branches and --remotes, not --all: --all also reads every worktree's HEAD, whatever is excluded, and the stash.
+          const log = await git("log", "--exclude=worktree-*", "--exclude=swarm/*", "--branches", "--exclude=*/worktree-*", "--exclude=*/swarm/*", "--remotes", "--first-parent", "--no-merges",
+            ...(email ? ["-F", `--author=<${email}>`] : []), `--since=${iso(to - BEFORE_MS)}`, `--until=${iso(to)}`, "--format=%ct");
+          commits = ownCommits(log.split("\n").filter(Boolean).map((t) => Number(t) * 1000), turnsIn(project.path, o.projects.map((p) => p.path), turns.files), turns.isAgent);
+        }
         patchShadow(q.id, (x) => { x.gregIn = { in: minutes >= IN_MINUTES || commits >= IN_COMMITS, minutes, commits }; }, o.home);
       }
-      const pr = pullRef(q.result ?? "");
-      if (!s.verdicts.length || !q.landed || !pr) continue;
-      if (!o.gh) throw new Error("gh is not installed");
-      if (!s.landing) {
-        const p = await readPull(o.gh, pr.repo, pr.number, run);
-        if (p.state !== "MERGED" || !p.head || !p.sha) throw new Error(`${pr.ref} shows no merge commit`);
-        const landing = { at: p.mergedAt ?? q.landed.split(" ")[0]!, head: p.head, merge: p.sha, into: p.base };
-        s = patchShadow(q.id, (x) => { x.landing = landing; }, o.home);
-      }
-      if (s.landing && !s.stood && now.getTime() - Date.parse(s.landing.at) >= STANDS_AFTER_MS) {
-        const { head, merge, at, into } = s.landing;
+      for (const ref of new Set(s.verdicts.map((v) => v.pr))) {
+        const pr = pullRef(ref);
+        if (!pr || (ref === q.result && !q.landed)) continue;
+        if (!o.gh) throw new Error("gh is not installed");
+        let l = s.landings.find((x) => x.pr === ref);
+        if (!l) {
+          const p = await readPull(o.gh, pr.repo, pr.number, run);
+          if (p.state !== "MERGED" && ref !== q.result) continue; // the card moved on to another PR
+          if (p.state !== "MERGED" || !p.head || !p.sha || !p.mergedAt) throw new Error(`${ref} shows no merge commit`);
+          const landing = { pr: ref, at: p.mergedAt, head: p.head, merge: p.sha, into: p.base };
+          l = landing;
+          patchShadow(q.id, (x) => { x.landings.push(landing); }, o.home);
+        }
+        if (l.stood !== undefined || now.getTime() - Date.parse(l.at) < STANDS_AFTER_MS) continue;
+        const { head, merge, at, into } = l;
         const list = (branch: string) => call([o.gh!, "api", "--paginate", `repos/${pr.repo}/commits?since=${at}&until=${iso(Date.parse(at) + STANDS_AFTER_MS)}&per_page=100${branch}`, "--jq", ".[].commit.message"], homedir());
         const messages = await list(into ? `&sha=${encodeURIComponent(into)}` : "").catch((err) => {
           if (into && /HTTP 404/.test(text(err))) return list(""); // the branch it merged into is gone: read the default one
           throw err;
         });
-        const ok = ![`This reverts commit ${head}`, `This reverts commit ${merge}`, `Reverts ${pr.ref}`].some((t) => messages.includes(t));
-        patchShadow(q.id, (x) => { x.stood = { at: now.toISOString(), ok }; }, o.home);
+        const stood = !messages.includes(`This reverts commit ${head}`) && !messages.includes(`This reverts commit ${merge}`) && !new RegExp(`Reverts ${ref.replace(/[.]/g, "\\.")}(?!\\d)`).test(messages);
+        patchShadow(q.id, (x) => { x.landings.find((y) => y.pr === ref)!.stood = stood; }, o.home);
       }
     } catch (err) {
       failed.push(`${q.id}: ${text(err)}`);
@@ -128,14 +150,26 @@ export function scoreStart(would: "act" | "ask", q: QueueItem, plainGo: boolean)
   return q.verified ? "right" : "pending";
 }
 
+type Verdict = Shadow["verdicts"][number];
+
+/** When Greg decided on a checked commit: he refused it, or its PR merged. A verdict made later is not counted. */
+function decidedAt(v: Verdict, s: Shadow): number {
+  const refused = s.refused.filter((r) => r.commit === v.commit).map((r) => Date.parse(r.at));
+  const landed = s.landings.filter((l) => l.pr === v.pr).map((l) => Date.parse(l.at) + 1000);
+  return Math.min(Infinity, ...refused, ...landed);
+}
+const inTime = (v: Verdict, s: Shadow) => Date.parse(v.at) <= decidedAt(v, s);
+
 /** One checked commit. A commit that a later push replaced was never offered to Greg's judgment, so it is not scored. */
-export function scoreLand(v: Shadow["verdicts"][number], s: Shadow, q: QueueItem): LandScore {
-  if (v.would !== "land") return "not scored";
-  if (s.landing && Date.parse(v.at) > Date.parse(s.landing.at) + 1000) return "not scored"; // checked after it merged
+export function scoreLand(v: Verdict, s: Shadow, q: QueueItem): LandScore {
+  if (v.would !== "land" || !inTime(v, s)) return "not scored";
   if (s.refused.some((r) => r.commit === v.commit)) return "wrong landing";
-  if (s.landing?.head === v.commit) return !s.stood ? "pending" : s.stood.ok ? "right" : "wrong landing";
-  if (s.verdicts.some((x) => x !== v && x.at > v.at && x.commit !== v.commit)) return "not scored";
-  if (s.landing || q.status === "declined" || q.dropped) return "wrong landing";
+  const l = s.landings.find((x) => x.pr === v.pr);
+  if (l?.head === v.commit) return l.stood === undefined ? "pending" : l.stood ? "right" : "wrong landing";
+  if (s.verdicts.some((x) => x.pr === v.pr && x.at > v.at && x.commit !== v.commit && inTime(x, s))) return "not scored";
+  if (l) return "wrong landing"; // it merged with a commit nobody checked
+  if (q.result !== v.pr) return "not scored"; // another PR took its place
+  if (q.status === "declined" || q.dropped) return "wrong landing";
   return q.status === "withdrawn" ? "not scored" : "pending";
 }
 
@@ -143,24 +177,28 @@ type Count = Record<string, number>;
 export type Score = {
   from: string; to: string;
   cards: { id: string; title: string; would: string; what: string; gregIn: boolean | null; maya: StartScore; rule: StartScore | null }[];
-  lands: { id: string; title: string; commit: string; score: LandScore }[];
-  /** Records on cards Greg has not answered. Only their number is shown. */
+  lands: { id: string; title: string; commit: string; score: LandScore | "held" }[];
+  /** Cards with a record Greg may not see yet: an open card's, or a "do not land" on work that has not ended. Only their number is shown. */
   hidden: number;
   /** Proposals filed in the window with no record. */
   missing: number;
+  /** Cards whose shadow.json cannot be read. */
+  unreadable: string[];
   maya: Count; rule: Count; land: Count;
 };
 
 export async function score(o: { home?: string; from: string; to: string }): Promise<Score> {
-  const out: Score = { from: o.from, to: o.to, cards: [], lands: [], hidden: 0, missing: 0, maya: {}, rule: {}, land: {} };
-  const inWindow = (iso: string) => { const d = localDay(new Date(iso)); return o.from <= d && d <= o.to; };
+  const out: Score = { from: o.from, to: o.to, cards: [], lands: [], hidden: 0, missing: 0, unreadable: [], maya: {}, rule: {}, land: {} };
+  const inWindow = (day: string) => o.from <= day && day <= o.to;
   const add = (c: Count, k: string) => { c[k] = (c[k] ?? 0) + 1; };
   for (const q of (await listItems(o.home, Infinity)).sort((a, b) => a.created.localeCompare(b.created) || a.id.localeCompare(b.id))) {
-    const s = readShadow(q.id, o.home);
-    if (q.kind === "proposal" && inWindow(q.created) && !s?.filing) out.missing++;
+    let s: Shadow | null;
+    try { s = readShadow(q.id, o.home); } catch { out.unreadable.push(q.id); continue; }
+    let hide = false;
+    if (q.kind === "proposal" && inWindow(q.created.slice(0, 10)) && !s?.filing) out.missing++;
     if (!s) continue;
-    if (s.filing && inWindow(s.filing.at)) {
-      if (q.status === "open") out.hidden++;
+    if (s.filing && inWindow(s.filing.day)) {
+      if (q.status === "open") hide = true;
       else {
         const plain = s.plainGo ?? !q.note; // a press on Merge answers a card without recordAnswer
         const maya = scoreStart(s.filing.would, q, plain);
@@ -172,13 +210,15 @@ export async function score(o: { home?: string; from: string; to: string }): Pro
       }
     }
     const seen = new Set<string>();
-    for (const v of s.verdicts.filter((x) => inWindow(x.at)).reverse()) {
-      if (seen.has(v.commit)) continue; // a second check of one commit replaces the first
+    for (const v of s.verdicts.filter((x) => inWindow(x.day)).reverse()) {
+      if (seen.has(v.commit) || !inTime(v, s)) continue; // of one commit's checks, the last before Greg decided counts
       seen.add(v.commit);
+      if (v.would === "hold" && q.status !== "declined" && q.status !== "withdrawn" && !q.dropped && decidedAt(v, s) === Infinity) { hide = true; continue; }
       const l = scoreLand(v, s, q);
-      out.lands.push({ id: q.id, title: q.title, commit: v.commit, score: l });
+      out.lands.push({ id: q.id, title: q.title, commit: v.commit, score: v.would === "hold" ? "held" : l });
       add(out.land, v.would === "hold" ? "held" : l);
     }
+    if (hide) out.hidden++;
   }
   return out;
 }
@@ -200,7 +240,8 @@ export function formatScore(s: Score): string {
     ...["right", "wrong landing", "held", "pending", "not scored"].map((k) => `  ${k.padEnd(18)} ${String(n(s.land, k)).padStart(4)}`),
     `  Bar (8 scored, none wrong): ${bar(lands >= 8 && !n(s.land, "wrong landing"))}. The three planted faults are counted by hand.`,
     "",
-    `${s.hidden} open card${s.hidden === 1 ? " has a record" : "s have records"}, hidden until answered. ${s.missing} proposal${s.missing === 1 ? "" : "s"} had none.`,
+    `${s.hidden} open card${s.hidden === 1 ? " has a record" : "s have records"}, hidden until you decide. ${s.missing} proposal${s.missing === 1 ? "" : "s"} had none.`,
+    ...(s.unreadable.length ? [`Cannot read the record of: ${s.unreadable.join(", ")}.`] : []),
     ...(s.cards.length ? ["", "Cards", ...s.cards.map((c) => `  ${c.maya.padEnd(17)} would ${c.would}, ${c.what}, Greg ${c.gregIn === null ? "unknown" : c.gregIn ? "in" : "not in"}: ${c.title}`)] : []),
     ...(s.lands.length ? ["", "Checked commits", ...s.lands.map((l) => `  ${l.score.padEnd(17)} ${l.commit.slice(0, 7)} ${l.title}`)] : []),
   ].join("\n");

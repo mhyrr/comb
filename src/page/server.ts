@@ -192,7 +192,19 @@ export function startPage(opts: PageOpts = {}) {
         const notify = (message: string) => sendToAgent({ name: NIGHTLY_FROM, message, home, claudeBin: claude, run });
         const r = await runFollow({ home, gh: opts.ghBin !== undefined ? opts.ghBin : findGhBin(), run, notify });
         if (r.events.length || r.failed.length) console.log(`${new Date().toISOString()} ${formatFollow(r)}`);
-        // The facts `comb score` needs (D36), while they can still be read.
+      } catch (err) {
+        console.error("comb page: following approved work failed:", err);
+      } finally {
+        following = false;
+      }
+      void facts();
+    };
+    // The facts `comb score` needs (D36), while they can still be read. On its own, so a slow read never holds up the follow-up after a press.
+    let gathering = false;
+    const facts = async () => {
+      if (gathering) return;
+      gathering = true;
+      try {
         const missed = await gatherFacts({
           home, gh: opts.ghBin !== undefined ? opts.ghBin : findGhBin(), run,
           projects: hiveOn ? hiveProjectPaths(setup.home) : [],
@@ -205,9 +217,9 @@ export function startPage(opts: PageOpts = {}) {
         });
         if (missed.length) console.log(`${new Date().toISOString()} Shadow facts not read yet: ${missed.join("; ")}`);
       } catch (err) {
-        console.error("comb page: following approved work failed:", err);
+        console.error("comb page: reading shadow facts failed:", err);
       } finally {
-        following = false;
+        gathering = false;
       }
     };
     void follow();

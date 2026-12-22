@@ -1007,7 +1007,7 @@ and a briefing. Now comb files them as queue items from Maya (D23).
   records say how often that would have been right. Nothing acts on them.
   - When an agent files a card it records `would` (act or ask), `what` (fix,
     check or other) and one line of reason. While the `shadow` dates in
-    config.json run, comb-mcp refuses a proposal without one. An open card
+    config.json run, comb-mcp refuses an agent's proposal without one. An open card
     that comb filed itself can get its record through `queue_update`. A
     record is written once, and never after Greg's answer.
   - When an agent checks a PR, `ready` also records "would land" for that
@@ -1021,7 +1021,10 @@ and a briefing. Now comb files them as queue items from Maya (D23).
   - The hourly follow-up stores the facts a score needs: whether Greg was in
     the project in the 48 hours before the card (an hour of his own turns, or
     five commits), the commit that merged, and whether it was reverted within
-    seven days. Scripted sessions and comb's agents are not Greg.
+    seven days. Scripted sessions and comb's agents are not Greg, and a
+    commit made during an agent's turn is the agent's.
+  - Of one commit's checks, the last one before Greg refused or merged it
+    counts. A later check changes nothing.
   - `comb score` counts from those files and reads nothing else. It also
     scores one fixed rule, "act on any fix or check in a project Greg is not
     in". If an agent's judgment does not beat the rule, use the rule.

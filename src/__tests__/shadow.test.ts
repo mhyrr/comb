@@ -1,5 +1,6 @@
 /** Shadow records (D36): written before Greg answers, hidden until he does, and counted by code. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,7 +14,7 @@ import { pressMerge } from "../merge";
 import { startPage } from "../page/server";
 import { buildSnapshot } from "../page/state";
 import { addItem, readItem, recordAnswer, sendBack, updateItem, withdrawItem } from "../queue";
-import { formatScore, gatherFacts, minutesIn, score, type FactOpts, type StartScore } from "../score";
+import { formatScore, gatherFacts, minutesIn, ownCommits, score, type FactOpts, type StartScore } from "../score";
 import { inShadow, readShadow } from "../shadow";
 import { toolDetail } from "../transcript";
 import { UsageIndex } from "../usage";
@@ -143,7 +144,7 @@ test("a checked commit that Greg merged counts as right only after it stood for 
   expect(await landsOf()).toEqual(["pending"]);
   await pressMerge(id, { sha: A, into: "main" }, { home, gh: "gh", run, now: later(5) });
   await facts(later(6));
-  expect(readShadow(id, home)!.landing).toMatchObject({ head: A, merge: "c0ffee", into: "main" });
+  expect(readShadow(id, home)!.landings[0]).toMatchObject({ pr: "o/shop#6", head: A, merge: "c0ffee", into: "main" });
   expect(await landsOf()).toEqual(["pending"]);
   await facts(later(5 + 7 * 24));
   expect(await landsOf()).toEqual(["right"]);
@@ -190,7 +191,12 @@ test("hold records a no, takes the button from that commit, and is not the build
   await expect(updateItem(id, { hold: "Broken." }, "checker", home, later(4))).rejects.toThrow("full 40-character");
   const q = await updateItem(id, { hold: "Fails on phones.", commit: A }, "other", home, later(4));
   expect([q.ready, q.readySha]).toEqual([null, null]);
-  expect((await score({ home, ...WINDOW })).land).toEqual({ held: 1 }); // the later check of a commit replaces the first
+  // The later check of a commit replaces the first. Greg has not decided on this work, so a no is only counted.
+  let s = await score({ home, ...WINDOW });
+  expect([s.lands, s.hidden]).toEqual([[], 1]);
+  await updateItem(id, { dropped: "Not worth fixing." }, "maya", home, later(5));
+  s = await score({ home, ...WINDOW });
+  expect([s.land, s.hidden]).toEqual([{ held: 1 }, 0]);
 });
 
 test("a branch that is gone after the merge is read from the default one; another failure is tried again", async () => {
@@ -199,7 +205,7 @@ test("a branch that is gone after the merge is read from the default one; anothe
   merge(later(5));
   await runFollow({ home, gh: "gh", run, now: later(6) });
   await facts(later(200));
-  expect(readShadow(id, home)!.stood!.ok).toBe(true);
+  expect(readShadow(id, home)!.landings[0]!.stood).toBe(true);
   expect(calls.filter((c) => c.includes(" api ")).length).toBe(2);
 
   await rm(join(home, "queue", id), { recursive: true });
@@ -209,7 +215,7 @@ test("a branch that is gone after the merge is read from the default one; anothe
   await runFollow({ home, gh: "gh", run, now: later(6) });
   const failed = await facts(later(200), { run: async (a, o) => (a[1] === "api" ? { code: 1, stdout: "", stderr: "HTTP 502" } : run(a, o)) });
   expect(failed[0]).toContain("502");
-  expect(readShadow(two, home)!.stood).toBeUndefined();
+  expect(readShadow(two, home)!.landings[0]!.stood).toBeUndefined();
 });
 
 test("a press on a card he had not answered is his go, from the moment he pressed", async () => {
@@ -243,7 +249,7 @@ test("the fact is stored once, for the fixed rule to use; one that cannot be rea
   const busy: FactOpts["turns"] = async () => ({ files: [], isAgent: () => false, since: later(-20).getTime() });
   await facts(later(2), { ...project, turns: busy });
   expect(readShadow(id, home)!.gregIn).toBeUndefined(); // the index no longer covers those 48 hours
-  const commits = (k: number): Run => async (a, o) => (a[0] === "git" ? { ...ok, stdout: Array.from({ length: k }, (_, i) => `c${i}`).join("\n") } : run(a, o));
+  const commits = (k: number): Run => async (a, o) => (a[0] === "git" ? { ...ok, stdout: a.includes("log") ? Array.from({ length: k }, () => String(later(-3).getTime() / 1000)).join("\n") : "" } : run(a, o));
   await facts(later(2), { ...project, run: commits(4) });
   expect(readShadow(id, home)!.gregIn).toEqual({ in: false, minutes: 0, commits: 4 });
   await facts(later(3), { ...project, run: commits(9) });
@@ -278,4 +284,100 @@ test("the shadow weeks come from config.json, both days included; a bad value is
   put({ from: "2027-01-08", to: "2026-12-26" });
   expect(readCombConfig(home, (m) => said.push(m)).shadow).toBeNull();
   expect(said[0]).toContain('"shadow" must be');
+});
+
+// ---------------------------------------------------------------- what the first check found
+
+test("a check recorded after Greg refused or merged a commit changes no score", async () => {
+  const id = await checked();
+  await sendBack(id, "Not like this.", home, later(4));
+  for (const u of [{ hold: "Greg refused it." }, { ready: "Fine.", into: "main", deploys: "nothing" }]) {
+    await updateItem(id, { ...u, commit: A }, "checker", home, later(5));
+    expect(await landsOf()).toEqual(["wrong landing"]);
+  }
+
+  await rm(join(home, "queue", id), { recursive: true });
+  const two = await checked();
+  merge(later(5)); // on GitHub, and comb has not seen it yet
+  await updateItem(two, { hold: "Late.", commit: A }, "other", home, later(5.5));
+  await runFollow({ home, gh: "gh", run, now: later(6) });
+  messages = "This reverts commit c0ffee.";
+  await facts(later(200));
+  expect(await landsOf()).toEqual(["wrong landing"]);
+});
+
+test("each PR of a card has its own landing", async () => {
+  const id = await checked();
+  merge(later(5));
+  await runFollow({ home, gh: "gh", run, now: later(6) });
+  Object.assign(pr, { state: "OPEN", headRefOid: B });
+  await updateItem(id, { result: "o/other#9" }, "builder", home, later(7)); // before the first landing was read
+  await updateItem(id, { ready: "Ran it.", commit: B, into: "main", deploys: "nothing" }, "checker", home, later(8));
+  const both: Run = async (a, o) => (a[2] === "view" && a[3] === "6" ? { ...ok, stdout: JSON.stringify({ ...pr, state: "MERGED", headRefOid: A, mergedAt: later(5).toISOString(), mergeCommit: { oid: "f1757" } }) } : run(a, o));
+  await facts(later(9), { run: both });
+  expect(readShadow(id, home)!.landings.map((l) => l.pr)).toEqual(["o/shop#6"]);
+  merge(later(10));
+  await runFollow({ home, gh: "gh", run: both, now: later(11) });
+  messages = "Reverts o/shop#60, Reverts o/other#9";
+  await facts(later(300), { run: both });
+  expect(calls.filter((c) => c.includes(" api ")).map((c) => c.match(/repos\/(\S+?)\/commits/)![1])).toEqual(["o/shop", "o/other"]);
+  expect((await landsOf()).sort()).toEqual(["right", "wrong landing"]); // #60 is not #6
+});
+
+test("a file that cannot be read stops neither a check nor the score, and is named", async () => {
+  const id = await card("act");
+  await go(id);
+  await updateItem(id, { result: "o/shop#6" }, "builder", home, later(2));
+  writeFileSync(join(home, "queue", id, "shadow.json"), `{ ${REASON}`);
+  expect((await checked(A, id), (await readItem(id, home)).readySha)).toBe(A);
+  const s = await score({ home, ...WINDOW });
+  expect(s.unreadable).toEqual([id]);
+  expect(formatScore(s)).toContain(`Cannot read the record of: ${id}`);
+  expect((await facts(later(6))).join()).not.toContain(REASON);
+});
+
+test("a press closes the record too, and a hold lets the silent notice come again", async () => {
+  const id = await card(null, "fix", { kind: "review", result: "o/shop#6" });
+  await updateItem(id, { ready: "Ran it.", commit: A, into: "main", deploys: "nothing" }, "checker", home, later(3));
+  let release = () => {};
+  const slow = pressMerge(id, { sha: A, into: "main" }, { home, gh: "gh", now: later(5), run: async (a, o) => { await new Promise<void>((r) => { release = r; }); return run(a, o); } });
+  while (!(await readItem(id, home)).pressed) await Bun.sleep(1);
+  await expect(updateItem(id, { would: "act", what: "fix", would_why: "late" }, "maya", home, later(5))).rejects.toThrow("record is closed");
+  const t = setInterval(() => release(), 1);
+  await slow; clearInterval(t);
+
+  Object.assign(pr, { state: "OPEN" });
+  const two = await card("act");
+  await go(two);
+  await updateItem(two, { result: "o/shop#7" }, "builder", home, later(2));
+  const told: string[] = [];
+  const follow = (h: number) => runFollow({ home, gh: "gh", run, now: later(h), notify: async (m) => { told.push(m); } });
+  await follow(60);
+  await updateItem(two, { hold: "Broken.", commit: A }, "checker", home, later(61));
+  await follow(62);
+  expect(told.filter((m) => m.includes(two)).length).toBe(1);
+  await follow(120);
+  expect(told.filter((m) => m.includes(two)).length).toBe(2);
+});
+
+test("agents' commits are not Greg's: not on their branches, not from their turns, and not another person's", async () => {
+  const path = join(home, "repo"), tree = join(home, "repo", ".claude", "worktrees", "agent");
+  const git = (cwd: string, args: string[], at = later(-3), email = "me@x.test") => execFileSync("git", ["-C", cwd, "-c", `user.name=n`, "-c", `user.email=${email}`, ...args], { env: { ...process.env, GIT_AUTHOR_DATE: at.toISOString(), GIT_COMMITTER_DATE: at.toISOString() }, stdio: "ignore" });
+  await mkdir(path, { recursive: true });
+  git(path, ["init", "-b", "main"]); git(path, ["config", "user.email", "me@x.test"]); git(path, ["config", "user.name", "n"]);
+  const commit = (cwd: string, k: number, at?: Date, email?: string) => { for (let i = 0; i < k; i++) git(cwd, ["commit", "--allow-empty", "-m", `c${i}`], at, email); };
+  commit(path, 1);
+  git(path, ["worktree", "add", "-b", "worktree-agent", tree]); commit(tree, 5);
+  git(path, ["checkout", "-b", "swarm/x"]); commit(path, 5);
+  git(path, ["checkout", "-b", "luke", "main"]); commit(path, 5, later(-3), "luke@x.test");
+  git(path, ["checkout", "-b", "fix-y", "main"]); commit(path, 5, later(-10)); // an agent's turn, on a branch with any name
+  git(path, ["checkout", "main"]); commit(path, 1, later(-20));
+  const files = [{ dir: path.replace(/[^A-Za-z0-9]/g, "-"), turns: [{ id: "t", session: "agent", end: later(-9.5).getTime(), ms: H }] }];
+  const id = await card("ask");
+  const { runProcess } = await import("../claude");
+  await facts(later(1), { run: runProcess, projects: [{ name: "shop", path }], turns: async () => ({ files, isAgent: (s) => s === "agent", since: 0 }) });
+  expect(readShadow(id, home)!.gregIn).toEqual({ in: false, minutes: 0, commits: 2 });
+  // Both at work at once: his own turn makes the commit his.
+  const t = (session: string) => ({ id: session, session, end: 10_000, ms: 5_000 });
+  expect(ownCommits([7_000], [t("agent"), t("me")], (s) => s === "agent")).toBe(1);
 });

@@ -93,7 +93,7 @@ server.registerTool("agent_send", {
 const shadowFields = (when: string) => ({
   would: z.enum(["act", "ask"]).optional().describe(
     `The shadow record: if you were allowed to start this without ${who.name}, would you act, or still ask? ${when} It changes nothing: ` +
-    `the card waits for ${who.name} either way. ${who.Name} must not see it before answering, so never mention it in the card, a message or a report. ` +
+    `the card waits for ${who.name} either way. ${who.Name} must not see it before answering, so write it here and nowhere else: not in the card, a message, a report, log.md, memory, or what you say in your own turn. ` +
     "Judge honestly; it is scored later against the answer and the outcome.",
   ),
   what: z.enum(WHATS).optional().describe("With would: fix (repairs something broken), check (reads and reports, changes nothing), or other (new features, strategy, design)."),
@@ -140,7 +140,7 @@ server.registerTool("queue_add", {
   },
 }, async ({ kind, title, action, changes, why, project, ticket, model, model_why, on_no, on_redirect, result, claim, check, due, would, what, would_why }) => {
   try {
-    if (kind === "proposal" && !would && inShadow(readCombConfig())) {
+    if (process.env.COMB_AGENT && kind === "proposal" && !would && inShadow(readCombConfig())) {
       throw new Error(`These are the shadow weeks: say what you would do without ${who.name}, in would, what and would_why.`);
     }
     const from = (await caller()) ?? "unknown";

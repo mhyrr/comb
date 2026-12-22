@@ -18,31 +18,38 @@ export const WHATS = ["fix", "check", "other"] as const;
 export type What = (typeof WHATS)[number];
 
 export type Shadow = {
-  filing?: { at: string; by: string; would: "act" | "ask"; what: What; why: string };
+  /** `day` is the local day it was written, so a score does not depend on the time zone it is run in. */
+  filing?: { at: string; day: string; by: string; would: "act" | "ask"; what: What; why: string };
   /** Whether Greg was working in the card's project in the 48 hours before it was filed (score.ts). */
   gregIn?: { in: boolean; minutes: number; commits: number };
-  verdicts: { at: string; by: string; commit: string; would: "land" | "hold"; why: string }[];
+  verdicts: { at: string; day: string; by: string; pr: string; commit: string; would: "land" | "hold"; why: string }[];
   /** Commits Greg refused to merge after a check said land. */
   refused: { at: string; commit: string }[];
   /** Set by Greg's answer: whether it was a Go with no note. sendBack reuses the card's note, so it is kept here. */
   plainGo?: boolean;
-  /** The commit of the branch that merged, the merge itself, and the branch it went into. */
-  landing?: { at: string; head: string; merge: string; into: string | null };
-  /** Seven days after the merge: whether it is still in. */
-  stood?: { at: string; ok: boolean };
+  /**
+   * One per PR that merged (a card can get a second PR): the branch's commit, the merge itself, the branch
+   * it went into, and, seven days later, whether it is still in.
+   */
+  landings: { pr: string; at: string; head: string; merge: string; into: string | null; stood?: boolean }[];
 };
 
+const empty = (): Shadow => ({ verdicts: [], refused: [], landings: [] });
 const pathOf = (id: string, home?: string) => join(getCombPaths(home).queueDir, id, "shadow.json");
 
 export function readShadow(id: string, home?: string): Shadow | null {
   const path = pathOf(id, home);
   if (!existsSync(path)) return null;
-  return { verdicts: [], refused: [], ...(JSON.parse(readFileSync(path, "utf-8")) as Partial<Shadow>) };
+  try {
+    return { ...empty(), ...(JSON.parse(readFileSync(path, "utf-8")) as Partial<Shadow>) };
+  } catch {
+    throw new Error(`The shadow record of ${id} cannot be read.`); // not the parser's words: they quote the file
+  }
 }
 
 /** Read, change, write, with no await in between. */
 export function patchShadow(id: string, change: (s: Shadow) => void, home?: string): Shadow {
-  const s = readShadow(id, home) ?? { verdicts: [], refused: [] };
+  const s = readShadow(id, home) ?? empty();
   change(s);
   const path = pathOf(id, home);
   const tmp = `${path}.${process.pid}.tmp`;
@@ -51,10 +58,10 @@ export function patchShadow(id: string, change: (s: Shadow) => void, home?: stri
   return s;
 }
 
-/** For Greg's own answers: a record that cannot be written is logged, and never stops him. */
-export function noteShadow(id: string, change: (s: Shadow) => void, home?: string): void {
+/** For Greg's answers and for checks: a record that cannot be written is logged, and stops neither. Without `create`, only a card that has a record gets one. */
+export function noteShadow(id: string, change: (s: Shadow) => void, home?: string, create = false): void {
   try {
-    if (readShadow(id, home)) patchShadow(id, change, home);
+    if (create || readShadow(id, home)) patchShadow(id, change, home);
   } catch (err) {
     console.error(`comb: the shadow record of ${id} was not updated:`, err);
   }
@@ -75,7 +82,7 @@ export function checkFiling(f: { would?: string | null; what?: string | null; wh
 export function recordFiling(id: string, f: Filing, by: string, home: string | undefined, now: Date): void {
   patchShadow(id, (s) => {
     if (s.filing) throw new UsageError("This card already has its filing record.");
-    s.filing = { at: now.toISOString(), by, ...f };
+    s.filing = { at: now.toISOString(), day: localDay(now), by, ...f };
   }, home);
 }
 
