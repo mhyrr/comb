@@ -993,9 +993,9 @@ and a briefing. Now comb files them as queue items from Maya (D23).
   - If comb does not see the end of a merge, it never tries again. The hourly
     follow-up reads the PR and settles the card.
   - A branch that moves or is retargeted after its check loses the button,
-    and Maya hears. On the page, Merge has its own focus key with the commit
-    in it, so an Enter meant for Go never lands on Merge. When the current card
-    leaves the queue, the next G only shows which card took its place.
+    and Maya hears. On the page, no letter key reaches Merge: it takes a
+    click, or Tab and Enter. Its focus key holds the commit, so an Enter
+    meant for Go never lands on Merge.
   - A card with a PR leaves the queue by its PR, not by its ticket: the
     nightly sweep (D30) skips it.
   - The press is Greg's. No comb-mcp tool and no command merges, and the

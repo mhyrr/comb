@@ -515,10 +515,8 @@ export async function recordAnswer(
     q.answered = now.toISOString();
     q.moved = q.answered;
     q.told = newsClears(q.told);
-    if (answer === "redirect") { // a check of the old work says nothing about the new
-      q.verified = null;
-      clearReady(q);
-    }
+    if (answer !== "go") clearReady(q);
+    if (answer === "redirect") q.verified = null; // a check of the old work says nothing about the new
     q.note = note?.trim() || null;
     if (answer === "go" && model) q.model = model;
   }, home);

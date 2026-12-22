@@ -140,6 +140,8 @@ test("a merge whose end was not seen is never tried again; the sweep reads what 
   await expect(updateItem(id, { result: "o/shop#7" }, "builder", home)).rejects.toThrow("pressed Merge");
   doMerge(); // it went through after all
   await follow(6);
+  expect((await readItem(id, home)).landed).toBeNull(); // the page may still be on it
+  await follow(16);
   expect((await readItem(id, home)).landed).toContain("c0ffee");
   expect(merges()).toHaveLength(1);
 });
@@ -310,8 +312,10 @@ test("a press that ended unseen still passes his go to the filer, through Maya",
   onMerge = () => new Promise(() => {});
   await press(id, { timeoutMs: 20 });
   doMerge();
-  await follow(6);
+  await runFollow({ ...o, now: later(16), notify: async () => { throw new Error("relay down"); } });
   expect((await readItem(id, home)).status).toBe("approved");
+  await follow(76); await follow(136);
+  expect(sent).toHaveLength(1);
   expect(sent[0]).toContain("builder has not heard it: I mark TK-1 done.");
 });
 

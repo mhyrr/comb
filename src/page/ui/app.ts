@@ -792,9 +792,7 @@ function renderNow() {
   qRelease = false;
   const { show, waiting } = admit(open.map((q) => q.id), qShown, !release && queueBusy());
   // The card J/K and G/N/R act on: kept while it is on screen, else the first.
-  const was = qCurrent;
   qCurrent = stepCard(show, qCurrent, 0);
-  if (was && was !== qCurrent) qJumped = true;
   for (const key of mergeShown.keys()) if (!open.some((q) => isReady(q) && key === `${q.id}:${mergeKey(q)}`)) mergeShown.delete(key);
   qShown = new Set(show);
   qWaiting = waiting.length;
@@ -929,12 +927,6 @@ async function fillUsage() {
 
 /** The card the queue's keys act on (design doc §4.4). */
 let qCurrent: string | null = null;
-/**
- * The current card left the queue, so another took its place without a key or
- * a click. The next G, N or R only shows which card that is: a G then Enter
- * begun on the old card must not merge or answer the new one.
- */
-let qJumped = false;
 /** A key's letter on its button; hidden on touch screens, where there is no keyboard. */
 const keyHint = (k: string) => ` <kbd class="qkey" aria-hidden="true">${k}</kbd>`;
 
@@ -959,11 +951,11 @@ function queueCard(q: QueueItem): string {
       ? `<div class="qbody prose${s.more ? " open" : ""}">${md(q.body)}</div><button type="button" class="qmore" data-qa="more" ${k("more")}>${s.more ? "Less" : "Read the case"}</button>`
       : `<div class="qbody prose open">${md(q.body)}</div>`) : ""}
     ${form || `<div class="qbtns">
-      ${ready ? `<button type="button" class="go" data-qa="merge" data-sha="${esc(q.readySha!)}" data-into="${esc(q.readyInto ?? "")}" ${k(mergeKey(q))}${merging ? " disabled" : ""}>${merging ? "Merging…" : `Merge${keyHint("G")}`}</button>`
+      ${ready ? `<button type="button" class="go" data-qa="merge" data-sha="${esc(q.readySha!)}" data-into="${esc(q.readyInto ?? "")}" ${k(mergeKey(q))}${merging ? " disabled" : ""}>${merging ? "Merging…" : "Merge"}</button>`
         : picksModel(q) ? goPicker(q, s, k) : `<button type="button" class="go" data-qa="go" ${k("go")}${s.busy ? " disabled" : ""}>${s.busy ? "Sending…" : `Go${keyHint("G")}`}</button>`}
       ${ready && q.status !== "open" ? "" : `<button type="button" data-qa="no" ${k("no")}${merging ? " disabled" : ""}>Not now${keyHint("N")}</button>`}
       <button type="button" data-qa="redirect" ${k("redirect")}${merging ? " disabled" : ""}>Redirect${keyHint("R")}</button></div>
-      ${cur ? `<p class="qkeys" aria-hidden="true"><kbd>J</kbd> <kbd>K</kbd> move · <kbd>G</kbd> <kbd>N</kbd> <kbd>R</kbd> pick a button · <kbd>↵</kbd> sends it</p>` : ""}`}
+      ${cur ? `<p class="qkeys" aria-hidden="true"><kbd>J</kbd> <kbd>K</kbd> move · ${ready ? "" : "<kbd>G</kbd> "}${ready && q.status !== "open" ? "" : "<kbd>N</kbd> "}<kbd>R</kbd> pick a button · <kbd>↵</kbd> sends it</p>` : ""}`}
     ${ready && q.mergeError ? `<p class="problem">Not merged: ${esc(q.mergeError)}.</p>` : s.error ? `<p class="problem">${esc(s.error)}</p>` : ""}
   </article>`;
 }
@@ -1164,7 +1156,6 @@ stage.addEventListener("click", (e) => {
   const card = t.closest<HTMLElement>(".qcard");
   if (!qa || !card) return;
   const id = card.dataset.q!;
-  qJumped = false;
   qCurrent = id; // the card you click is the one the keys act on next
   const s = qState.get(id) ?? {};
   const act = qa.dataset.qa;
@@ -1216,7 +1207,6 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   if ("move" in intent) {
     qCurrent = stepCard(ids, qCurrent, intent.move);
-    qJumped = false;
     const el = cards.querySelector<HTMLElement>(`.qcard[data-q="${CSS.escape(qCurrent!)}"]`);
     // Focus inside the queue also holds new items back (D26), so the card stays put while Greg reads it.
     el?.focus({ preventScroll: true });
@@ -1226,15 +1216,8 @@ document.addEventListener("keydown", (e) => {
   }
   qCurrent = stepCard(ids, qCurrent, 0);
   renderNow();
-  const jumped = qJumped;
-  qJumped = false;
-  const card = cards.querySelector<HTMLElement>(`.qcard[data-q="${CSS.escape(qCurrent!)}"]`);
-  if (jumped) {
-    card?.focus({ preventScroll: true });
-    card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    return;
-  }
-  (card?.querySelector<HTMLElement>(`[data-keep="${CSS.escape(`${qCurrent}:${intent.focus}`)}"]`) ?? (intent.focus === "go" ? card?.querySelector<HTMLElement>('[data-qa="merge"]') : null))?.focus();
+  // A ready card has no Go, and G does not reach its Merge: a merge takes a click, or Tab and Enter (D35).
+  cards.querySelector<HTMLElement>(`[data-keep="${CSS.escape(`${qCurrent}:${intent.focus}`)}"]`)?.focus();
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || route.view !== "now") return;

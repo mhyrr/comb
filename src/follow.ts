@@ -32,7 +32,9 @@ export type FollowOpts = {
   timeoutMs?: number;
 };
 
-const wasTold = (q: QueueItem, e: FollowEvent) => (q.told ?? "").split(" ").includes(e);
+/** In `told`: his press was his go on an unanswered card, and nobody has passed that to the filer. */
+const OWES_GO = "owes-go";
+const wasTold = (q: QueueItem, e: FollowEvent | typeof OWES_GO) => (q.told ?? "").split(" ").includes(e);
 const localDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 /** What Maya should hear about this card now, if anything new. */
@@ -93,10 +95,13 @@ export async function runFollow(o: FollowOpts): Promise<FollowReport> {
   for (const seen of cards) {
     const pull = seen.result ? pulls.get(seen.result) : undefined;
     let q = seen;
-    if (pull?.state === "MERGED" && !seen.landed) {
+    const pressing = seen.pressed && now.getTime() - Date.parse(seen.pressed.split(" ")[0]!) < PRESS_MAX_MS; // the page is still on it
+    if (pull?.state === "MERGED" && !seen.landed && !pressing) {
       const settle = (c: QueueItem) => {
         if (c.result !== seen.result || c.landed) return; // someone recorded a new result meanwhile
+        const owes = c.pressed && c.status === "open";
         land(c, pull, now); // his press, if there was one, is his answer; else the card leaves
+        if (owes) c.told = [c.told, OWES_GO].filter(Boolean).join(" ");
         if (c.status === "open") {
           c.status = "withdrawn";
           c.withdrawn = now.toISOString();
@@ -129,7 +134,7 @@ export async function runFollow(o: FollowOpts): Promise<FollowReport> {
     }
     const e = eventOf(q, pull, now);
     // The page tells the filer after a press it saw end. This press ended unseen, so Maya passes it on.
-    if (e?.event === "merged" && seen.pressed && seen.status === "open") e.text += ` Greg's press was also his go on this card, and ${q.from} has not heard it: ${q.action}`;
+    if (e?.event === "merged" && wasTold(q, OWES_GO)) e.text += ` Greg's press was also his go on this card, and ${q.from} has not heard it: ${q.action}`;
     if (e) report.events.push({ id: q.id, title: q.title, result: q.result, ...e });
   }
 
