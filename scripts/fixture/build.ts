@@ -381,6 +381,18 @@ for (const [mins, title, result, landed] of [
   put(join(COMB, "queue", id, "item.md"), `---\n${head}\n---\n`);
 }
 
+// A card back for its merge (D35): approved, built, checked by another agent. It has no second card.
+{
+  const id = `${day(1600)}-start-docs-site-tk-10-the-pricing-page-on-phones`;
+  const head = Object.entries({
+    id, kind: "proposal", from: "maya", title: "Fix the pricing page on phones", project: "docs-site", ticket: "TK-10", action: "Maya starts the task agent.",
+    status: "approved", created: ago(1800), answered: ago(1600), result: "acme/docs-site#61", resultBy: "docs-site-tk-10",
+    ready: `${ago(25)} docs-site-check: Opened the page at five phone sizes. The table scrolls and every button can be reached. All 212 tests pass.`,
+    readySha: "4be1c02d9a7f3e58b6c1d204e7f8a9b0c1d2e3f4", deploys: "The live pricing page at docs.acme.example.", moved: ago(25),
+  }).map(([k, v]) => `${k}: ${v}`).join("\n");
+  put(join(COMB, "queue", id, "item.md"), `---\n${head}\n---\n`);
+}
+
 // --- tickets and memory for the fake hive MCP server ----------------------------
 put(join(HOME, "hive-fixture.json"), JSON.stringify({
   tickets: {

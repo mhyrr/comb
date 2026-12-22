@@ -10,6 +10,7 @@
  *   GET  /api/tickets, /api/ticket?project&id
  *   GET  /api/memory?project    parsed entries; the page filters them itself
  *   POST /api/queue/:id/answer  { answer: go | no | redirect, note, model? } back to the asking agent
+ *   POST /api/queue/:id/merge   { sha } Greg's press on Merge: merges that commit of the card's PR (src/merge.ts)
  *   POST /api/tickets/start     { project, id } handed to Maya to route
  *   POST /api/upload            an image body; saved to ~/.comb/inbox/, path returned
  *   POST /api/agent/:name/terminal  a terminal tab in the agent's directory running `hive attach <name>`
@@ -36,7 +37,10 @@ import { resolveCombHome } from "../paths";
 import { noticeVersion } from "../inboxverify";
 import { formatMorning, formatNightly, NIGHTLY_FROM, runMorning, runNightly } from "../nightly";
 import { isModel, MODELS } from "../models";
-import { answerModel, listItems, readItem, recordAnswer } from "../queue";
+import { UsageError } from "../errors";
+import { pressMerge } from "../merge";
+import { answerModel, listItems, readItem, recordAnswer, sendBack } from "../queue";
+import { isReady } from "../ready";
 import { answerItem } from "./answer";
 import { buildTimeline, readAgentLanes, sessionOwner } from "../timeline";
 import { McpHealth } from "../mcphealth";
@@ -177,9 +181,10 @@ export function startPage(opts: PageOpts = {}) {
 
   // --- approved work, followed to its outcome (with or without hive) ----------
   let followTimer: ReturnType<typeof setInterval> | null = null;
+  let follow: (() => Promise<void>) | null = null;
   if (opts.followMs) {
     let following = false;
-    const follow = async () => {
+    follow = async () => {
       if (following) return;
       following = true;
       try {
@@ -416,7 +421,14 @@ export function startPage(opts: PageOpts = {}) {
           if (body?.model != null && !isModel(body.model)) return json({ error: `Pick a model: ${MODELS.join(", ")}.` }, 400);
           const item = await readItem(req.params.id, home);
           if (item.status === "withdrawn") return json({ error: `Withdrawn: ${item.withdrawnWhy ?? "no reason recorded"}.` }, 409);
-          if (item.status !== "open") return json({ error: `Already answered (${item.status}).` }, 409);
+          const send = (name: string, message: string) => sendToAgent({ name, message, fromPage: true, home, claudeBin: claude, run });
+          if (item.status !== "open") {
+            // A card back for its merge takes a redirect: nothing merges, and no precedent is written (D35).
+            if (!isReady(item) || answer !== "redirect") return json({ error: `Already answered (${item.status}).` }, 409);
+            const result = await answerItem(item, answer, note, null, { home, record: () => sendBack(item.id, note, home), send });
+            void refresh().catch(() => {});
+            return json(result);
+          }
           const model = answerModel(item, answer, isModel(body?.model) ? body.model : null, readCombConfig(home).defaultModel);
           // Record first, then deliver: Greg's answer never depends on the delivery (TK-009).
           // With hive, the precedent also goes to hive memory (D13); a failed sync is noted, never fatal.
@@ -424,10 +436,25 @@ export function startPage(opts: PageOpts = {}) {
           const result = await answerItem(item, answer, note || null, model, {
             home,
             record: () => recordAnswer(item.id, answer, note || null, home, new Date(), model, sink),
-            send: (name, message) => sendToAgent({ name, message, fromPage: true, home, claudeBin: claude, run }),
+            send,
           });
           void refresh().catch(() => {});
           return json(result);
+        }),
+      },
+      "/api/queue/:id/merge": {
+        POST: (req) => api(req, async () => {
+          const body = (await req.json().catch(() => null)) as { sha?: unknown } | null;
+          if (typeof body?.sha !== "string") return json({ error: "Say which commit to merge." }, 400);
+          try {
+            const r = await pressMerge(req.params.id, body.sha, { home, gh: opts.ghBin !== undefined ? opts.ghBin : findGhBin(), run });
+            void refresh().catch(() => {});
+            void follow?.(); // Maya hears now, not within the hour
+            return json({ outcome: r.outcome, notice: r.notice });
+          } catch (err) {
+            if (err instanceof UsageError) return json({ error: err.message }, 409);
+            throw err;
+          }
         }),
       },
       "/api/tickets/start": {

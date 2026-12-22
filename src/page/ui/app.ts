@@ -9,7 +9,8 @@ import type { FeedEvent } from "../../transcript";
 import type { Activity, AgentNode, Now, SessionNode, Snapshot } from "../state";
 import { esc, md as markdown, unlink } from "./md";
 import { admit, holdingPlace, patchList, setHtml } from "./patch";
-import { cardLead, isTyping, keyIntent, splitQueue, stepCard, pullUrl, stageOf } from "./cards";
+import { cardLead, isTyping, keyIntent, mergeLead, pullUrl, splitQueue, stageOf, stepCard } from "./cards";
+import { isReady, waitingSince } from "../../ready";
 import { treeOrder } from "./tree";
 import { pullsState, refreshPulls } from "./pulls";
 import { stripFigures, stripHtml } from "./strip";
@@ -938,19 +939,22 @@ function queueCard(q: QueueItem): string {
         <div><button type="submit" class="primary" ${k("send")}${s.busy ? " disabled" : ""}>${s.mode === "redirect" ? "Send redirect" : "Say not now"}</button><button type="button" data-qa="cancel" ${k("cancel")}>Cancel</button></div></form>`
     : "";
   const cur = q.id === qCurrent;
+  const ready = isReady(q);
+  const merging = s.busy || !!q.pressed;
   return `<article class="qcard kind-${q.kind}${cur ? " cur" : ""}" data-q="${esc(q.id)}" tabindex="-1" ${k("card")}>
-    <div class="qmeta"><span class="qkind">${esc(kindName[q.kind] ?? q.kind)}</span><span>from <b>${esc(who(q.from))}</b></span>${where ? `<span>${esc(where)}</span>` : ""}${agoTag(q.created, true)}</div>
+    <div class="qmeta"><span class="qkind">${ready ? "Ready to merge" : esc(kindName[q.kind] ?? q.kind)}</span><span>from <b>${esc(who(q.from))}</b></span>${where ? `<span>${esc(where)}</span>` : ""}${agoTag(waitingSince(q), true)}</div>
     <h3>${esc(q.title)}</h3>
-    ${cardLead(q, who)}
+    ${ready ? mergeLead(q, who) : cardLead(q, who)}
     ${q.body ? (q.body.length > 180 || q.body.includes("\n")
       ? `<div class="qbody prose${s.more ? " open" : ""}">${md(q.body)}</div><button type="button" class="qmore" data-qa="more" ${k("more")}>${s.more ? "Less" : "Read the case"}</button>`
       : `<div class="qbody prose open">${md(q.body)}</div>`) : ""}
     ${form || `<div class="qbtns">
-      ${picksModel(q) ? goPicker(q, s, k) : `<button type="button" class="go" data-qa="go" ${k("go")}${s.busy ? " disabled" : ""}>${s.busy ? "Sending…" : `Go${keyHint("G")}`}</button>`}
-      <button type="button" data-qa="no" ${k("no")}${s.busy ? " disabled" : ""}>Not now${keyHint("N")}</button>
-      <button type="button" data-qa="redirect" ${k("redirect")}${s.busy ? " disabled" : ""}>Redirect${keyHint("R")}</button></div>
+      ${ready ? `<button type="button" class="go" data-qa="merge" ${k("go")}${merging ? " disabled" : ""}>${merging ? "Merging…" : `Merge${keyHint("G")}`}</button>`
+        : picksModel(q) ? goPicker(q, s, k) : `<button type="button" class="go" data-qa="go" ${k("go")}${s.busy ? " disabled" : ""}>${s.busy ? "Sending…" : `Go${keyHint("G")}`}</button>`}
+      ${ready && q.status !== "open" ? "" : `<button type="button" data-qa="no" ${k("no")}${merging ? " disabled" : ""}>Not now${keyHint("N")}</button>`}
+      <button type="button" data-qa="redirect" ${k("redirect")}${merging ? " disabled" : ""}>Redirect${keyHint("R")}</button></div>
       ${cur ? `<p class="qkeys" aria-hidden="true"><kbd>J</kbd> <kbd>K</kbd> move · <kbd>G</kbd> <kbd>N</kbd> <kbd>R</kbd> pick a button · <kbd>↵</kbd> sends it</p>` : ""}`}
-    ${s.error ? `<p class="problem">${esc(s.error)}</p>` : ""}
+    ${s.error ? `<p class="problem">${esc(s.error)}</p>` : ready && q.mergeError ? `<p class="problem">Not merged: ${esc(q.mergeError)}.</p>` : ""}
   </article>`;
 }
 
@@ -1088,6 +1092,27 @@ async function answer(id: string, ans: "go" | "no" | "redirect", note: string, m
   renderNow();
 }
 
+/** Greg's press on Merge: the commit goes with it, so a card that changed under him refuses. */
+async function merge(q: QueueItem) {
+  const s = qState.get(q.id) ?? {};
+  qState.set(q.id, { ...s, busy: true, error: undefined });
+  renderNow();
+  try {
+    const res = await fetch(`/api/queue/${encodeURIComponent(q.id)}/merge`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sha: q.readySha }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error ?? "Could not merge.");
+    qState.delete(q.id);
+    qNotice = typeof data.notice === "string" ? data.notice : null;
+  } catch (err) {
+    qState.set(q.id, { ...s, busy: false, error: (err as Error).message });
+  }
+  renderNow();
+}
+
 stage.addEventListener("click", (e) => {
   if (route.view !== "now") return;
   const t = e.target as HTMLElement;
@@ -1123,7 +1148,10 @@ stage.addEventListener("click", (e) => {
   const s = qState.get(id) ?? {};
   const act = qa.dataset.qa;
   const focusIn = (part: string) => $("q-cards").querySelector<HTMLElement>(`[data-keep="${CSS.escape(`${id}:${part}`)}"]`)?.focus();
-  if (act === "go") {
+  if (act === "merge") {
+    const q = snap?.queue.find((x) => x.id === id);
+    if (q) void merge(q);
+  } else if (act === "go") {
     const q = snap?.queue.find((x) => x.id === id);
     void answer(id, "go", "", q && picksModel(q) ? goModel(q) : undefined);
   } else if (act === "menu") {

@@ -977,6 +977,27 @@ and a briefing. Now comb files them as queue items from Maya (D23).
   - A decision or a blocker starts no work, so it is followed only once it
     has a result. Cards answered before this change are not followed.
 
+- **D35. One card per piece of work, and Merge is on it** (2026-12-22).
+  Greg does not want a separate card for merging. So the card that started
+  the work comes back when its PR is ready.
+  - An agent that did not build the PR checks it and records `ready` with
+    `queue_update`: what it ran, the full commit, and what the merge puts
+    live for other people (`deploys`). A PR that has a card cannot get
+    a second one.
+  - The card shows what goes live first, then the check, then **Merge** and
+    Redirect. A review nobody approved yet also keeps Not now.
+  - `src/merge.ts` writes the press on the card, then runs `gh pr merge
+    --match-head-commit` with the commit the card showed. A conflict, a
+    failing check, a moved branch or a GitHub error merges nothing and shows
+    why. A draft loses its draft mark first.
+  - If comb does not see the end of a merge, it never tries again. The hourly
+    follow-up reads the PR and settles the card.
+  - A branch that moves after its check loses the button, and Maya hears.
+  - The press is Greg's. No comb-mcp tool and no command merges, and the
+    press writes no precedent, because it carries no preference. The page
+    has no login: a program on this Mac that calls its address can press,
+    as it can already answer a card.
+
 ## 11. Open questions
 
 - **Q1. Where does the work loop stop for Greg?** After design, only at the

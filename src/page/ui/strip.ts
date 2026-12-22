@@ -8,6 +8,7 @@
 import type { PullsReport } from "../../github";
 import type { Limits } from "../../limits";
 import type { QueueItem } from "../../queue";
+import { waitingSince, waitsOnGreg } from "../../ready";
 import type { AgentNode, SessionNode } from "../state";
 import { esc } from "./md";
 
@@ -85,14 +86,14 @@ export function stripFigures(i: StripInput): Figure[] {
     ...(working.length === 1 ? { href: `#/agent/${encodeURIComponent(working[0]!.name)}` } : {}),
   });
 
-  // Waiting on you: open queue items, and how long the oldest has waited.
-  const open = i.queue.filter((q) => q.status === "open");
-  const oldest = open.reduce<(typeof open)[number] | null>((o, q) => (!o || Date.parse(q.created) < Date.parse(o.created) ? q : o), null);
+  // Waiting on you: open queue items and PRs ready to merge, and how long the oldest has waited.
+  const open = i.queue.filter(waitsOnGreg);
+  const oldest = open.reduce<(typeof open)[number] | null>((o, q) => (!o || Date.parse(waitingSince(q)) < Date.parse(waitingSince(o)) ? q : o), null);
   figures.push({
     key: "waiting",
     label: "Waiting on you",
     value: String(open.length),
-    context: oldest ? `Oldest ${span(i.now - Date.parse(oldest.created))}, from ${who(oldest.from)}` : "Nothing waits on you",
+    context: oldest ? `Oldest ${span(i.now - Date.parse(waitingSince(oldest)))}, from ${who(oldest.from)}` : "Nothing waits on you",
     jump: "queue",
   });
 
