@@ -910,9 +910,24 @@ and a briefing. Now comb files them as queue items from Maya (D23).
   a bypass-mode session holds these messages as it held the relay's. A
   relayed send is flagged: the agent's log.md, the agent_send reply, `comb
   send` and the page's status line say the text may have been retyped, and
-  why the inbox was not used. After a Claude Code update, messages go by the
-  relay until someone sends to a throwaway session on the new version, reads
-  the turn back, and adds the version.
+  why the inbox was not used.
+  *A new Claude Code version (2026-12-22, TK-016).* After an update,
+  messages go by the relay until `comb inbox verify` passes on the new
+  version. The check starts one throwaway Haiku session (`--safe-mode`, no
+  tools, no MCP servers), sends it a message with every guard but the version
+  one in place, and compares the bytes in the session's transcript with the
+  bytes sent. The version it records is the one in the throwaway's own
+  session file. It always stops and removes the session, after a failure or
+  an interrupt too; `claude rm` keeps the conversation's transcript, as it
+  does for any session. A pass goes into `~/.comb/inbox-tested.json`, which
+  adds to the shipped `TESTED_VERSIONS`. A failure records nothing. When the
+  bytes came back different, it also drops an earlier pass for that version
+  from the file. The page server looks at `claude --version` on start and
+  hourly, with or without hive, and files one queue card (from maya) the
+  first time it sees an untested version. `~/.comb/nightly/claude-versions.json`
+  remembers which versions were told. A card for an older version that is
+  still open is withdrawn, and so is a version's card once its check passes.
+  comb does not trust a patch version without the check.
 - **D33. A swarm is a folder and one page of rules** (2026-12-13). `comb
   swarm` puts many identical agents on one goal. It runs only when Greg
   calls it. There is no planner and there are no roles.
@@ -990,7 +1005,7 @@ Claude Code 2.1.319–2.1.322, real background sessions.
 | `claude attach <name>` | Opens a background session in the terminal; part of the name works. Detaching (←, Ctrl+Z) leaves the session running (2.1.323) |
 | Rex CLI | Not on PATH. It lives at `/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex`; `rex __internal skill` prints its guide. A tab is `rex window new -s <session> <label> -c <dir> --keep-open --json -- <argv>`; a session is `rex new <label> -c <dir> --window <label> --json -- <argv>`. Neither shows anything in the app: `rex -C <app client> do session.select session_id=… window_id=…` does. `--autostart=false` fails instead of starting a hidden server. Commands run in the login shell's environment, so `claude` resolves (Rex 0.0.1793299046, 2026-11-12) |
 | One-shot relay | `claude -p` with only `SendMessage` allowed delivers to a live session by name in about 5 seconds. `--allowedTools` takes a list too, so send the prompt on stdin. Haiku retypes the text and has straightened curly quotes (TK-013); now only the fallback (D32) |
-| Session inbox | Undocumented beyond the socket and the auth line. `~/.claude/sessions/<pid>.json` holds `messagingSocketPath`, `peerProtocol`, `version`, `procStart` (UTC). The token is `peerToken` in `<pid>.<sha256 of the socket path as written>.key`. A frame is `{"type":"auth","token":…}\n` then `{"msgV":1,"msg_id":<uuid>,"type":"user","message":{"role":"user","content":<envelope>},"priority":"next"}\n` on one connection. The receiver records it as a peer turn, `from: "unknown"`, and runs its own tag neutralizer on the content; curly quotes, tabs, trailing spaces, emoji and code pass unchanged. Two sends to a throwaway Haiku session matched byte for byte, in 174 ms with the guards (2.1.332, 2026-11-28) |
+| Session inbox | Undocumented beyond the socket and the auth line. `~/.claude/sessions/<pid>.json` holds `messagingSocketPath`, `peerProtocol`, `version`, `procStart` (UTC). The token is `peerToken` in `<pid>.<sha256 of the socket path as written>.key`. A frame is `{"type":"auth","token":…}\n` then `{"msgV":1,"msg_id":<uuid>,"type":"user","message":{"role":"user","content":<envelope>},"priority":"next"}\n` on one connection. The receiver records it as a peer turn, `from: "unknown"`, and runs its own tag neutralizer on the content; curly quotes, tabs, trailing spaces, emoji and code pass unchanged. Two sends to a throwaway Haiku session matched byte for byte, in 174 ms with the guards (2.1.332, 2026-11-28). On 2.1.355 the frame is the same, and the turn puts Claude Code's own sentences around the envelope; the text inside matched byte for byte (`comb inbox verify`, 2026-12-22) |
 
 ## 14. Sources
 

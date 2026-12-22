@@ -46,9 +46,12 @@ comb is the work layer: Claude Code background agents, best with hive
   `deliverMessage`: the inbox, else the Haiku relay, flagged).
 - `src/inbox.ts`: writes a message straight to a live session's inbox socket,
   byte for byte, behind version and process guards (D32). The one module that
-  knows that undocumented format. Add a version to `TESTED_VERSIONS` only
-  after a send to a throwaway session on it reads back exactly. Tests get an
-  empty `CLAUDE_CONFIG_DIR` from `src/__tests__/preload.ts`.
+  knows that undocumented format. A version is trusted only after a send to
+  a throwaway session on it reads back exactly: `comb inbox verify` records it
+  in `~/.comb/inbox-tested.json`, beside the shipped `TESTED_VERSIONS`. Tests
+  get an empty `CLAUDE_CONFIG_DIR` from `src/__tests__/preload.ts`.
+- `src/inboxverify.ts`: `comb inbox verify`, and the one queue card a new
+  Claude Code version gets (`noticeVersion`, hourly from the page server).
 - `src/hive.ts`: the hive interface, including the hive MCP client the page
   uses to read tickets and memory and to queue precedents (`writeMemory`).
 - `src/transcript.ts`: reads Claude Code transcripts into feed events.

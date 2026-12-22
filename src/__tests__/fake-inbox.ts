@@ -60,6 +60,7 @@ export async function fakeInbox(opts: { pid?: number; sessionId?: string; versio
     claudeHome, sock, pid, sessionId, frames, setRecord,
     deps: {
       claudeHome,
+      combHome: join(claudeHome, "comb"), // never the real ~/.comb
       holds: async (p, path) => p === pid && path === sock,
       procStart: async (p) => (p === pid ? PROC_START : null),
     },

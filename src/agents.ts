@@ -557,7 +557,7 @@ export async function sendToAgent(opts: SendOpts): Promise<SendResult> {
         `"${opts.name}" is one of ${who.name}'s own sessions, outside the tree. To get work done, start a task agent with agent_start; to ask ${who.name}, use queue_add.`,
       );
     }
-    const how = await deliverMessage(claude, session, text, run, opts.inbox);
+    const how = await deliverMessage(claude, session, text, run, { combHome: home, ...opts.inbox });
     return { woke: false, session: null, ...(how.via === "relay" ? { retyped: how.why } : {}) };
   }
 
@@ -566,7 +566,7 @@ export async function sendToAgent(opts: SendOpts): Promise<SendResult> {
     ? (await listLiveSessions(claude, run)).find((s) => s.sessionId === previous.sessionId)
     : undefined;
   if (previous && row && !isEnded(row)) {
-    const how = await deliverMessage(claude, row, text, run, opts.inbox);
+    const how = await deliverMessage(claude, row, text, run, { combHome: home, ...opts.inbox });
     const note = how.via === "relay" ? ` by the Haiku relay, may have been retyped (${how.why})` : "";
     await appendFile(
       join(agentDir(name, home), "log.md"),

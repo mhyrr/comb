@@ -10,6 +10,7 @@ import { formatAgentList, listAgents, retypedNote, sendToAgent, startAgent } fro
 import { UsageError } from "./errors";
 import { combInit, runInitSteps } from "./init";
 import { detectHive, HIVE_URL, HiveClient, listHiveProjects } from "./hive";
+import { formatVerify, verifyInbox } from "./inboxverify";
 import { formatMorning, formatNightly, NIGHTLY_EVERY_MS, NIGHTLY_FROM, runMorning, runNightly } from "./nightly";
 import { startPage } from "./page/server";
 import { installPageService, PAGE_PORT } from "./page/service";
@@ -36,6 +37,11 @@ Usage:
                                  conversation instead of resuming (after a comb upgrade)
   comb list                      The roster: each agent, working or ready, what it is for
   comb send <name> "<message>"   Message an agent; an asleep one wakes with it
+  comb inbox verify              Check that messages reach a session byte for byte on this Claude Code
+                                 version: starts a throwaway session (two short Haiku turns), sends it a
+                                 message, reads it back, removes the session. On a pass, comb trusts
+                                 the version; until then a model relays messages and may retype them.
+                                 Run it in a folder Claude trusts
   comb page                      Open comb's page (http://127.0.0.1:4747). It runs as a
                                  login service; if it is not up, this serves it until stopped
   comb page --serve [--port N]   Serve only (what the service runs). With hive, it also files hive's
@@ -118,6 +124,15 @@ async function main(args: string[]): Promise<void> {
         : retyped ? `Delivered to ${name}. ${retypedNote(retyped)}` : `Delivered to ${name}.`);
     return;
   }
+  if (cmd === "inbox") {
+    if (rest.length !== 1 || rest[0] !== "verify") throw new UsageError(usage);
+    // An interrupt stops the check, not the clean-up: the throwaway session is still removed.
+    const stop = new AbortController();
+    for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(sig, () => stop.abort());
+    const result = await verifyInbox({ run: deadlineRunner(60_000), signal: stop.signal, log: (line) => console.log(line) });
+    console.log(formatVerify(result));
+    process.exit(result.ok && !result.left ? 0 : 1);
+  }
   if (cmd === "nightly") {
     const dryRun = rest.includes("--dry-run");
     const unknown = rest.find((a) => a !== "--dry-run");
@@ -180,7 +195,7 @@ async function main(args: string[]): Promise<void> {
       open();
       return;
     }
-    startPage({ port, nightlyMs: NIGHTLY_EVERY_MS, pullsMs: 60_000 });
+    startPage({ port, nightlyMs: NIGHTLY_EVERY_MS, pullsMs: 60_000, versionMs: 3600_000 });
     console.log(`${new Date().toISOString()} comb's page is serving at ${url}`);
     if (!serveOnly) open();
     await new Promise(() => {}); // serve until stopped
