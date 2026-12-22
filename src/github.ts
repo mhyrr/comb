@@ -333,7 +333,7 @@ export class PullWatch {
   }
 }
 
-const GH_TIMEOUT_MS = 30_000;
+export const GH_TIMEOUT_MS = 30_000;
 
 async function pool<T>(items: T[], size: number, fn: (t: T) => Promise<void>): Promise<void> {
   let i = 0;
@@ -342,7 +342,7 @@ async function pool<T>(items: T[], size: number, fn: (t: T) => Promise<void>): P
   }));
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number, why: string): Promise<T> {
+export function withTimeout<T>(p: Promise<T>, ms: number, why: string): Promise<T> {
   let t: ReturnType<typeof setTimeout>;
   return Promise.race([
     p.finally(() => clearTimeout(t)),

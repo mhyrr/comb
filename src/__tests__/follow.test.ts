@@ -12,7 +12,7 @@ import type { Run } from "../claude";
 import { runFollow } from "../follow";
 import { pullUrl, stageOf } from "../page/ui/cards";
 import { buildSnapshot } from "../page/state";
-import { addItem, answerMessage, isUnfinished, parseItem, pullRef, readItem, recordAnswer, updateItem } from "../queue";
+import { addItem, answerMessage, isUnfinished, parseItem, pullRef, readItem, recordAnswer, updateItem, withdrawItem, type PrecedentSink } from "../queue";
 
 let home: string;
 let sent: string[];
@@ -73,7 +73,7 @@ test("a Go whose PR sits open is reported once after two days, and not before", 
   expect(sent).toEqual([]);
   await follow(48); await follow(49); await follow(300);
   expect(sent).toHaveLength(1);
-  expect(sent[0]).toContain("o/shop#6 has not moved for two days");
+  expect(sent[0]).toContain("nothing new on this card for two days. o/shop#6 is not finished");
 });
 
 test("a Go on work that never records a result is reported; a decision that starts no work is not", async () => {
@@ -103,11 +103,105 @@ test("when GitHub does not answer, the card does not change and the report says 
   const file = join(home, "queue", id, "item.md");
   const before = await readFile(file, "utf-8");
   prs["o/shop#6"] = "down";
-  const r = await follow(72);
+  const r = await follow(47);
   expect(r.failed).toEqual(["o/shop#6: HTTP 502"]);
-  expect((await follow(72, { gh: null })).failed).toEqual(["o/shop#6: gh is not installed"]);
+  expect((await follow(47, { gh: null })).failed).toEqual(["o/shop#6: gh is not installed"]);
   expect(await readFile(file, "utf-8")).toBe(before);
   expect(sent).toEqual([]);
+  // A PR GitHub can never show (a typo, a renamed repo) must not go quiet for good.
+  await follow(48); await follow(49);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("GitHub could not show o/shop#6");
+});
+
+test("a gh that hangs fails that one read, and the run still ends", async () => {
+  await card();
+  const r = await follow(1, { run: () => new Promise<never>(() => {}), timeoutMs: 20 });
+  expect(r.failed).toEqual(["o/shop#6: gh timed out after 0.02s"]);
+});
+
+test("a card the merge took away keeps its due check, and a later fix PR is followed to its own check", async () => {
+  const { id } = await card({ claim: "a", check: "b", due: "2026-12-20" });
+  prs["o/shop#6"] = MERGED;
+  await follow(1);
+  await updateItem(id, { result: "o/shop#7" }, "fixer", home, later(2));
+  prs["o/shop#7"] = OPEN;
+  expect((await follow(3)).followed).toBe(1);
+  expect((await buildSnapshot({ home, live: [], claudeHome: home })).unfinished.map(stageOf)).toEqual(["PR open"]);
+  prs["o/shop#7"] = MERGED;
+  await follow(4);
+  expect(sent).toHaveLength(2);
+  await updateItem(id, { verified: "it holds" }, "checker", home, later(5));
+  await follow(24 * 13); await follow(24 * 14);
+  expect(sent).toHaveLength(3);
+  expect(sent[2]).toContain("its check is due");
+});
+
+test("a due check is told once, though the work moves after it", async () => {
+  const { id } = await card({ claim: "a", check: "b", due: "2026-12-09" });
+  await recordAnswer(id, "go", null, home, T0);
+  prs["o/shop#6"] = OPEN;
+  await follow(24);
+  prs["o/shop#6"] = MERGED;
+  await follow(25);
+  await updateItem(id, { verified: "ran it" }, "checker", home, later(26));
+  await follow(27);
+  expect(sent.map((m) => m.includes("its check is due"))).toEqual([true, false]);
+});
+
+test("a card taken back by an agent is not followed; one that later gets a result is", async () => {
+  const { id } = await card({ result: null });
+  await updateItem(id, { result: "o/shop#6" }, "builder", home, T0);
+  await withdrawItem(id, "taken elsewhere", "maya", home, T0);
+  expect(isUnfinished(await readItem(id, home))).toBe(false);
+  expect(isUnfinished(await updateItem(id, { result: "o/shop#7" }, "builder", home))).toBe(true);
+});
+
+test("a PR reopened after a close is open again, and a second close is told", async () => {
+  const { id } = await card();
+  await recordAnswer(id, "go", null, home, T0);
+  prs["o/shop#6"] = CLOSED;
+  await follow(1);
+  prs["o/shop#6"] = OPEN;
+  await follow(2);
+  expect(stageOf(await readItem(id, home))).toBe("PR open");
+  prs["o/shop#6"] = CLOSED;
+  await follow(3);
+  expect(sent).toHaveLength(2);
+});
+
+test("a result recorded while Maya is being told is not marked as told", async () => {
+  const { id } = await card();
+  await recordAnswer(id, "go", null, home, T0);
+  prs["o/shop#6"] = prs["o/shop#7"] = CLOSED;
+  await follow(1, { notify: async () => { await updateItem(id, { result: "o/shop#7" }, "maya", home, later(1)); } });
+  expect((await readItem(id, home)).told).toBeNull();
+  await follow(2);
+  expect(sent[0]).toContain("o/shop#7 was closed");
+});
+
+test("every link into a PR is that PR; one buried in text is refused", async () => {
+  for (const s of ["https://github.com/o/shop/pull/6/files", "https://github.com/o/shop/pull/6?w=1", "https://github.com/o/shop/pull/6#issuecomment-1", "http://www.github.com/o/shop/pull/6/", "PR o/shop#6"]) {
+    expect(pullRef(s)?.ref).toBe("o/shop#6");
+  }
+  await expect(card({ result: "opened o/shop#6, green" })).rejects.toThrow("Give the PR alone");
+  expect((await card({ result: "commit 4be1c02 on main" })).result).toBe("commit 4be1c02 on main");
+});
+
+test("a slow hive sync does not write an old card back over newer news", async () => {
+  const { id } = await card();
+  const writer = { writeMemory: async () => { await updateItem(id, { result: "o/shop#9" }, "builder", home, later(1)); } };
+  await recordAnswer(id, "go", null, home, T0, null, { writer: writer as unknown as PrecedentSink["writer"], projects: ["shop"] });
+  const q = await readItem(id, home);
+  expect(q.result).toBe("o/shop#9");
+  expect(q.hiveSync).toStartWith("queued shop");
+});
+
+test("an agent comb cannot name cannot record a check, and a redirect clears an old one", async () => {
+  const { id } = await card({ result: "commit abc" });
+  await expect(updateItem(id, { verified: "ok" }, "unknown", home)).rejects.toThrow("cannot tell who you are");
+  await updateItem(id, { verified: "ok" }, "checker", home);
+  expect(isUnfinished(await recordAnswer(id, "redirect", "do it another way", home, T0))).toBe(true);
 });
 
 test("a failed wake is tried again next hour; a dry run writes and sends nothing", async () => {

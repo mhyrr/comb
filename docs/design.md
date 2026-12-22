@@ -961,13 +961,15 @@ and a briefing. Now comb files them as queue items from Maya (D23).
   - `status` still says only what Greg answered. New fields say the rest:
     `result` (a PR, a commit or a report), `landed`, `verified`, `dropped`.
     An agent records them with `queue_update`. The agent that recorded the
-    result cannot verify it, and a PR is verified only after it merges.
+    result cannot verify it, and a PR is verified only after it merges. This
+    compares session names. It catches a mistake, not an agent that lies.
   - `src/follow.ts` runs hourly in the page server, with or without hive,
     and by hand as `comb follow [--dry-run]`. It asks `gh pr view` about
     each followed PR and wakes Maya once per event: merged, closed
     unmerged, no movement for two days, merged two days ago with no check.
     A PR that merged takes its open card away. If GitHub does not answer,
-    the card does not change. It never merges anything.
+    comb does not guess what the PR did; after two days Maya hears that it
+    could not be read. It never merges anything.
   - Now shows "Approved, not finished". It asks Greg for nothing.
   - A card may carry a bet: `claim`, `check` and `due`. Maya hears on the
     day, runs the check and records the `outcome`. hive's judgment-layer

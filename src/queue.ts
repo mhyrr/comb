@@ -6,7 +6,7 @@
  * Each item is a folder Greg can read: ~/.comb/queue/<id>/item.md, a block of
  * `key: value` lines between --- fences, then the agent's case in Markdown.
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -294,45 +294,62 @@ export async function readItem(id: string, home?: string): Promise<QueueItem> {
 export async function withdrawItem(id: string, reason: string, by: string, home?: string, now = new Date()): Promise<QueueItem> {
   const why = oneLine(reason);
   if (!why) throw new UsageError("Give the reason it is withdrawn, in one line.");
-  const item = await readItem(id, home);
-  if (item.status === "withdrawn") throw new UsageError(`Already withdrawn: ${item.withdrawnWhy ?? "no reason recorded"}.`);
-  if (item.status !== "open") throw new UsageError(`Greg already answered it (${item.status}), so it stays.`);
-  item.status = "withdrawn";
-  item.withdrawn = now.toISOString();
-  item.withdrawnBy = oneLine(by) || "unknown";
-  item.withdrawnWhy = why.slice(0, 300);
-  await writeFile(join(getCombPaths(home).queueDir, id, "item.md"), serializeItem(item), "utf-8");
-  return item;
+  return patchItem(id, (item) => {
+    if (item.status === "withdrawn") throw new UsageError(`Already withdrawn: ${item.withdrawnWhy ?? "no reason recorded"}.`);
+    if (item.status !== "open") throw new UsageError(`Greg already answered it (${item.status}), so it stays.`);
+    item.status = "withdrawn";
+    item.withdrawn = now.toISOString();
+    item.withdrawnBy = oneLine(by) || "unknown";
+    item.withdrawnWhy = why.slice(0, 300);
+    item.moved = null; // nobody approved it, so there is no work to follow
+  }, home);
 }
 
-/** `owner/repo#12` from that form or from a GitHub PR link; null for anything else. */
+/** `owner/repo#12` from that form or from any link into a GitHub PR; null for anything else. */
 export function pullRef(s: string): { repo: string; number: number; ref: string } | null {
-  const m = s.trim().match(/^([\w.-]+\/[\w.-]+)#(\d+)$/) ?? s.trim().match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\/?$/);
+  const m = s.trim().match(/^(?:PR\s+)?([\w.-]+\/[\w.-]+)#(\d+)$/i) ?? s.trim().match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#]\S*)?$/i);
   return m ? { repo: m[1]!, number: Number(m[2]), ref: `${m[1]}#${m[2]}` } : null;
 }
 
-const normalResult = (s: string) => pullRef(s)?.ref ?? (oneLine(s).slice(0, 300) || null);
+/** A PR is stored in one form. One buried in other text is refused, or comb would take the card for plain work and never watch the PR. */
+function normalResult(s: string): string | null {
+  const pr = pullRef(s);
+  if (pr) return pr.ref;
+  if (/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|(?:^|\s)[\w.-]+\/[\w.-]+#\d+/i.test(s)) throw new UsageError("Give the PR alone, as owner/repo#12 or its link, with no other text.");
+  return oneLine(s).slice(0, 300) || null;
+}
 const isDay = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
 
 /**
  * Whether comb still follows this card's work: Greg said go (or redirected),
- * or its PR merged, and nobody has checked it or dropped it. A decision or a
+ * or its PR merged first, and nobody has checked it or dropped it. A decision or a
  * blocker is followed only once it has a result.
  */
 export function isUnfinished(q: QueueItem): boolean {
   if (!q.moved || q.verified || q.dropped) return false;
-  if (q.status === "withdrawn") return q.landed !== null;
+  if (q.status === "withdrawn") return true; // its PR merged before Greg answered, or a result came later
   if (q.status !== "approved" && q.status !== "redirected") return false;
   return q.kind === "proposal" || q.kind === "review" || q.result !== null;
 }
 
-/** Re-reads a card, changes it and writes it, so a slow caller never writes back an old copy. */
+/**
+ * Re-reads a card, changes it and writes it, with no await in between, so a
+ * slow caller never writes back an old copy. The rename means nobody reads half
+ * a card. There is no lock: two processes in the same instant can still collide.
+ */
 export async function patchItem(id: string, change: (q: QueueItem) => void, home?: string): Promise<QueueItem> {
-  const item = await readItem(id, home);
+  await readItem(id, home); // checks the id and that the card exists
+  const path = join(getCombPaths(home).queueDir, id, "item.md");
+  const item = parseItem(readFileSync(path, "utf-8"));
   change(item);
-  await writeFile(join(getCombPaths(home).queueDir, id, "item.md"), serializeItem(item), "utf-8");
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, serializeItem(item), "utf-8");
+  renameSync(tmp, path);
   return item;
 }
+
+/** News about the work clears what Maya was told about it. The card's own check is separate, and is told once. */
+export const newsClears = (told: string | null) => ((told ?? "").split(" ").includes("due") ? "due" : null);
 
 export type CardUpdate = { result?: string; verified?: string; dropped?: string; outcome?: string };
 
@@ -357,6 +374,7 @@ export async function updateItem(id: string, u: CardUpdate, by: string, home?: s
       q.landed = q.verified = q.dropped = null;
     } else if (u.verified !== undefined) {
       if (!q.result) throw new UsageError("Record the result first: there is nothing to check yet.");
+      if (who === "unknown") throw new UsageError("comb cannot tell who you are, so it cannot record you as the one who checked this.");
       if (q.resultBy === who) throw new UsageError(`${who} recorded this result, so another agent must check it.`);
       if (pullRef(q.result) && !q.landed) throw new UsageError(`${q.result} has not merged yet, as far as comb has seen. Check it after it lands.`);
       q.verified = stamped;
@@ -365,7 +383,7 @@ export async function updateItem(id: string, u: CardUpdate, by: string, home?: s
       q.dropped = stamped;
     }
     q.moved = now.toISOString();
-    q.told = null;
+    q.told = newsClears(q.told);
   }, home);
 }
 
@@ -413,19 +431,21 @@ export async function recordAnswer(
   id: string, answer: Answer, note: string | null, home?: string, now = new Date(), model: string | null = null,
   hive: PrecedentSink | null = null,
 ): Promise<QueueItem> {
-  const item = await readItem(id, home);
-  // A withdrawal is not an answer: Greg's answer, if it raced the sweep, still counts and replaces it.
-  if (item.status !== "open" && item.status !== "withdrawn") throw new UsageError(`Already answered (${item.status}).`);
-  item.withdrawn = item.withdrawnBy = item.withdrawnWhy = null;
   const paths = getCombPaths(home);
-  const proposedModel = item.model;
-  item.status = answer === "go" ? "approved" : answer === "no" ? "declined" : "redirected";
-  item.answered = now.toISOString();
-  item.moved = item.answered;
-  item.told = null;
-  item.note = note?.trim() || null;
-  if (answer === "go" && model) item.model = model;
-  await writeFile(join(paths.queueDir, id, "item.md"), serializeItem(item), "utf-8");
+  let proposedModel: string | null = null;
+  const item = await patchItem(id, (q) => {
+    // A withdrawal is not an answer: Greg's answer, if it raced the sweep, still counts and replaces it.
+    if (q.status !== "open" && q.status !== "withdrawn") throw new UsageError(`Already answered (${q.status}).`);
+    q.withdrawn = q.withdrawnBy = q.withdrawnWhy = null;
+    proposedModel = q.model;
+    q.status = answer === "go" ? "approved" : answer === "no" ? "declined" : "redirected";
+    q.answered = now.toISOString();
+    q.moved = q.answered;
+    q.told = newsClears(q.told);
+    if (answer === "redirect") q.verified = null; // a check of the old work says nothing about the new
+    q.note = note?.trim() || null;
+    if (answer === "go" && model) q.model = model;
+  }, home);
   await mkdir(paths.precedentsDir, { recursive: true });
   const precedent = [
     `# ${item.title}`,
@@ -541,7 +561,8 @@ export async function syncPrecedent(item: QueueItem, hive: PrecedentSink, home?:
     ? `- Hive memory: queued as a decision in ${result.project} at ${at}`
     : `- Hive memory: not synced at ${at} (${result.error}). Retry: comb precedents sync`;
   try {
-    await writeFile(join(paths.queueDir, item.id, "item.md"), serializeItem(item), "utf-8");
+    const sync = item.hiveSync;
+    await patchItem(item.id, (q) => { q.hiveSync = sync; }, home); // hive may have taken 20 s; the card may have moved on
     const file = join(paths.precedentsDir, `${item.id}.md`);
     const text = existsSync(file) ? await readFile(file, "utf-8") : "";
     const next = SYNC_LINE.test(text) ? text.replace(SYNC_LINE, line) : `${text.replace(/\n*$/, "\n")}${line}\n`;
