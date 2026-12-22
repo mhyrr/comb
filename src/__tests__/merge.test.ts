@@ -47,7 +47,7 @@ const run: Run = async (argv) => {
   throw new Error(`unexpected ${argv.join(" ")}`);
 };
 const o = { get home() { return home; }, gh: "gh", run };
-const press = (id: string, extra: object = {}) => pressMerge(id, SHA, { home, gh: "gh", run, now: later(5), ...extra });
+const press = (id: string, extra: object = {}) => pressMerge(id, { sha: SHA, into: "main" }, { home, gh: "gh", run, now: later(5), ...extra });
 const follow = (min: number) => runFollow({ ...o, now: later(min), notify: async (m) => { sent.push(m); } });
 const merges = () => calls.filter((c) => c.startsWith("pr merge"));
 
@@ -176,9 +176,9 @@ test("only another agent's check of a full commit makes a PR ready", async () =>
   await expect(updateItem(id, u, "unknown", home)).rejects.toThrow("cannot tell who you are");
   await expect(updateItem(id, { ...u, commit: "abc1234" }, "checker", home)).rejects.toThrow("40-character");
   await expect(updateItem(id, { ready: "ok", commit: SHA, into: "main" }, "checker", home)).rejects.toThrow("give deploys");
-  await expect(pressMerge(id, SHA, o)).rejects.toThrow("no checked PR");
+  await expect(pressMerge(id, { sha: SHA, into: "main" }, o)).rejects.toThrow("no checked PR");
   await updateItem(id, u, "checker", home);
-  await expect(pressMerge(id, NEXT, o)).rejects.toThrow("changed since the page showed it");
+  await expect(pressMerge(id, { sha: NEXT, into: "main" }, o)).rejects.toThrow("changed since the page showed it");
   expect(calls).toEqual([]);
 });
 
@@ -192,7 +192,7 @@ test("a new result, a redirect and a send-back each take the button away", async
   await sendBack(id, "Keep the old colour.", home, later(2));
   let q = await readItem(id, home);
   expect([isReady(q), q.deploys, isUnfinished(q), q.status]).toEqual([false, null, true, "approved"]);
-  await expect(pressMerge(id, SHA, o)).rejects.toThrow("no checked PR");
+  await expect(pressMerge(id, { sha: SHA, into: "main" }, o)).rejects.toThrow("no checked PR");
   await updateItem(id, { ready: "ok", commit: SHA, into: "main", deploys: "no" }, "checker", home);
   q = await updateItem(id, { result: "o/shop#7" }, "builder", home);
   expect([isReady(q), q.readySha]).toEqual([false, null]);
@@ -281,6 +281,47 @@ test("an open card whose PR closes is told once; a press GitHub never shows the 
   expect(sent[1]).toContain("GitHub has not been able to show");
 });
 
+test("the branch on the button counts: a card checked again for another branch refuses the old press", async () => {
+  const { id } = await readyCard();
+  await updateItem(id, { ready: "ok", commit: SHA, into: "origin/production", deploys: "nothing" }, "checker", home, later(2));
+  expect((await readItem(id, home)).readyInto).toBe("production");
+  pr.baseRefName = "production";
+  await expect(press(id)).rejects.toThrow("changed since the page showed it");
+  expect(merges()).toEqual([]);
+});
+
+test("a refused press on a card he had not answered is told, and so is its PR that GitHub cannot show", async () => {
+  const { id } = await addItem({ kind: "review", from: "builder", title: "Widget", action: "x", result: "o/shop#6" }, home, T0);
+  await updateItem(id, { ready: "ok", commit: SHA, into: "main", deploys: "nothing" }, "checker", home, later(1));
+  pr.statusCheckRollup = [{ status: "COMPLETED", conclusion: "FAILURE", name: "test" }];
+  await press(id);
+  await follow(6); await follow(66);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("it did not merge: a check failed");
+  const dead: Run = async () => ({ code: 1, stdout: "", stderr: "Could not resolve to a PullRequest" });
+  for (const h of [49, 50]) await runFollow({ home, gh: "gh", run: dead, now: later(60 * h), notify: async (t) => { sent.push(t); } });
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toContain("GitHub could not show o/shop#6");
+});
+
+test("a press that ended unseen still passes his go to the filer, through Maya", async () => {
+  const { id } = await addItem({ kind: "review", from: "builder", title: "Widget", action: "I mark TK-1 done.", result: "o/shop#6" }, home, T0);
+  await updateItem(id, { ready: "ok", commit: SHA, into: "main", deploys: "nothing" }, "checker", home, later(1));
+  onMerge = () => new Promise(() => {});
+  await press(id, { timeoutMs: 20 });
+  doMerge();
+  await follow(6);
+  expect((await readItem(id, home)).status).toBe("approved");
+  expect(sent[0]).toContain("builder has not heard it: I mark TK-1 done.");
+});
+
+test("a withdrawn card that got a result later does not block a new card for that PR", async () => {
+  const old = await addItem({ kind: "review", from: "maya", title: "Widget", action: "x" }, home, T0);
+  await withdrawItem(old.id, "too early", "maya", home, T0);
+  await updateItem(old.id, { result: "o/shop#6" }, "builder", home, T0);
+  expect((await addItem({ kind: "review", from: "maya", title: "Widget again", action: "x", result: "o/shop#6" }, home, T0)).status).toBe("open");
+});
+
 test("no agent has a merge: only the page's server imports it", async () => {
   const src = join(import.meta.dir, "..");
   for (const f of ["mcp-server.ts", "cli.ts", "agents.ts", "swarm.ts", "nightly.ts"]) {
@@ -299,12 +340,12 @@ test("the page's merge request: refused from another origin and for an old commi
   const post = (path: string, body: object, origin = page.url) =>
     fetch(`${page.url}/api/queue/${id}/${path}`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify(body) });
   try {
-    expect((await post("merge", { sha: SHA }, "http://evil.example")).status).toBe(403);
+    expect((await post("merge", { sha: SHA, into: "main" }, "http://evil.example")).status).toBe(403);
     expect((await post("merge", {})).status).toBe(400);
-    expect((await post("merge", { sha: NEXT })).status).toBe(409);
+    expect((await post("merge", { sha: NEXT, into: "main" })).status).toBe(409);
     expect((await post("answer", { answer: "go" })).status).toBe(409); // it is approved already; only a redirect is left
     expect(merges()).toEqual([]);
-    const all = await Promise.all([post("merge", { sha: SHA }), post("merge", { sha: SHA })]);
+    const all = await Promise.all([post("merge", { sha: SHA, into: "main" }), post("merge", { sha: SHA, into: "main" })]);
     expect(all.map((r) => r.status).sort()).toEqual([200, 409]);
     expect(merges()).toHaveLength(1);
     expect((await readItem(id, home)).landed).toContain("c0ffee");

@@ -63,7 +63,8 @@ export function land(q: QueueItem, pull: PullState, now: Date): void {
 export type MergeResult = { item: QueueItem; outcome: "merged" | "refused" | "unknown"; notice: string | null };
 export type MergeOpts = { home?: string; gh: string | null; run?: Run; now?: Date; timeoutMs?: number };
 
-export async function pressMerge(id: string, sha: string, o: MergeOpts): Promise<MergeResult> {
+export async function pressMerge(id: string, shown: { sha: string; into: string }, o: MergeOpts): Promise<MergeResult> {
+  const { sha } = shown;
   const now = o.now ?? new Date();
   const run = o.run ?? runProcess;
   const ms = o.timeoutMs ?? GH_TIMEOUT_MS;
@@ -72,7 +73,7 @@ export async function pressMerge(id: string, sha: string, o: MergeOpts): Promise
     if (q.pressed) throw new UsageError("It is already merging.");
     if (q.landed) throw new UsageError("It already merged.");
     if (!isReady(q) || !pullRef(q.result ?? "")) throw new UsageError("This card has no checked PR to merge.");
-    if (q.readySha !== sha) throw new UsageError("The card changed since the page showed it. Look at it again.");
+    if (q.readySha !== sha || q.readyInto !== shown.into) throw new UsageError("The card changed since the page showed it. Look at it again.");
     q.pressed = `${now.toISOString()} ${sha}`;
     q.mergeError = null;
     q.moved = now.toISOString();

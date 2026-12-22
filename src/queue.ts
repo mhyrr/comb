@@ -284,7 +284,7 @@ export async function addItem(n: NewItem, home?: string, now = new Date()): Prom
 /** One piece of work has one card: refuses a PR that another live card already has. GitHub ignores case in names, so this does too. */
 async function oneCard(result: string, self: string | null, home?: string): Promise<void> {
   if (!pullRef(result)) return;
-  const other = (await listItems(home, Infinity)).find((q) => q.id !== self && q.result?.toLowerCase() === result.toLowerCase() && (q.status === "open" || isUnfinished(q)));
+  const other = (await listItems(home, Infinity)).find((q) => q.id !== self && q.result?.toLowerCase() === result.toLowerCase() && q.status !== "withdrawn" && (q.status === "open" || isUnfinished(q)));
   if (other) throw new UsageError(`${result} already has a card: ${other.id}. One piece of work has one card, so report on that one with queue_update${self ? ", and drop this one" : ""}.`);
 }
 
@@ -407,10 +407,11 @@ export async function sendBack(id: string, note: string, home?: string, now = ne
 export async function updateItem(id: string, u: CardUpdate, by: string, home?: string, now = new Date()): Promise<QueueItem> {
   const given = (["result", "ready", "verified", "dropped", "outcome"] as const).filter((k) => u[k] !== undefined);
   if (given.length !== 1) throw new UsageError("Give exactly one of result, ready, verified, dropped or outcome.");
+  const into = u.into?.trim().replace(/^(refs\/heads\/|origin\/)/, "") ?? "";
   const commit = u.commit?.trim().toLowerCase() ?? "";
   if (u.ready !== undefined) {
     if (!/^[0-9a-f]{40}$/.test(commit)) throw new UsageError("With ready, give commit: the full 40-character commit you checked.");
-    if (!/^[\w./-]+$/.test(u.into?.trim() ?? "")) throw new UsageError("With ready, give into: the branch the PR merges into, which you tested it against.");
+    if (!/^[\w./-]+$/.test(into)) throw new UsageError("With ready, give into: the branch the PR merges into, which you tested it against.");
     if (!oneLine(u.deploys ?? "")) throw new UsageError("With ready, give deploys: what the merge puts live for other people, or \"nothing\".");
   } else if (u.commit !== undefined || u.into !== undefined || u.deploys !== undefined) throw new UsageError("commit, into and deploys go only with ready.");
   if (u.result !== undefined) await oneCard(normalResult(u.result) ?? "", id, home);
@@ -439,7 +440,7 @@ export async function updateItem(id: string, u: CardUpdate, by: string, home?: s
       if (q.resultBy === who) throw new UsageError(`${who} recorded this result, so another agent must check it.`);
       q.ready = stamped;
       q.readySha = commit;
-      q.readyInto = u.into!.trim();
+      q.readyInto = into;
       q.deploys = /^(no|none|nothing)\.?$/i.test(oneLine(u.deploys!)) ? null : oneLine(u.deploys!).slice(0, 300);
       q.mergeError = q.dropped = null;
     } else if (u.verified !== undefined) {

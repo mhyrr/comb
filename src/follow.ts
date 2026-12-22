@@ -50,6 +50,10 @@ function eventOf(q: QueueItem, pull: PullState | null | undefined, now: Date): {
   if (q.pressed && pull === null && !wasTold(q, "silent") && now.getTime() - Date.parse(q.pressed.split(" ")[0]!) >= PRESS_MAX_MS) {
     return { event: "silent", text: `Greg pressed Merge on ${q.result}, and GitHub has not been able to show since whether it merged. Look at the PR.` };
   }
+  if (q.mergeError && q.ready && !wasTold(q, "refused")) return { event: "refused", text: `Greg pressed Merge on ${q.result}, and it did not merge: ${q.mergeError}. Clear the cause; if the commit changes, have it checked again.` };
+  if (q.status === "open" && q.moved && pull === null && !wasTold(q, "silent") && now.getTime() - Date.parse(q.moved) >= SILENT_AFTER_MS) {
+    return { event: "silent", text: `GitHub could not show ${q.result}, and its card has waited on Greg for two days. Check that it is the right PR.` };
+  }
   if (!isUnfinished(q)) return null;
   const still = now.getTime() - Date.parse(q.moved!) >= SILENT_AFTER_MS;
   if (q.landed) {
@@ -59,7 +63,6 @@ function eventOf(q: QueueItem, pull: PullState | null | undefined, now: Date): {
   if (pull?.state === "CLOSED") {
     return wasTold(q, "closed") ? null : { event: "closed", text: `${q.result} was closed without merging. Find out where the work went, then record a new result or drop it.` };
   }
-  if (q.mergeError && q.ready && !wasTold(q, "refused")) return { event: "refused", text: `Greg pressed Merge on ${q.result}, and it did not merge: ${q.mergeError}. Clear the cause; if the commit changes, have it checked again.` };
   if (q.pressed || isReady(q)) return null; // it waits on Greg, not on an agent
   if (!still || wasTold(q, "silent")) return null;
   return { event: "silent", text: !q.result ? "approved, but no result has been recorded for two days."
@@ -125,6 +128,8 @@ export async function runFollow(o: FollowOpts): Promise<FollowReport> {
       else q = await patchItem(seen.id, check, o.home);
     }
     const e = eventOf(q, pull, now);
+    // The page tells the filer after a press it saw end. This press ended unseen, so Maya passes it on.
+    if (e?.event === "merged" && seen.pressed && seen.status === "open") e.text += ` Greg's press was also his go on this card, and ${q.from} has not heard it: ${q.action}`;
     if (e) report.events.push({ id: q.id, title: q.title, result: q.result, ...e });
   }
 

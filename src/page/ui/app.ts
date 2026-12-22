@@ -792,7 +792,10 @@ function renderNow() {
   qRelease = false;
   const { show, waiting } = admit(open.map((q) => q.id), qShown, !release && queueBusy());
   // The card J/K and G/N/R act on: kept while it is on screen, else the first.
+  const was = qCurrent;
   qCurrent = stepCard(show, qCurrent, 0);
+  if (was && was !== qCurrent) qJumped = true;
+  for (const key of mergeShown.keys()) if (!open.some((q) => isReady(q) && key === `${q.id}:${mergeKey(q)}`)) mergeShown.delete(key);
   qShown = new Set(show);
   qWaiting = waiting.length;
   const byId = new Map(open.map((q) => [q.id, q]));
@@ -926,6 +929,12 @@ async function fillUsage() {
 
 /** The card the queue's keys act on (design doc §4.4). */
 let qCurrent: string | null = null;
+/**
+ * The current card left the queue, so another took its place without a key or
+ * a click. The next G, N or R only shows which card that is: a G then Enter
+ * begun on the old card must not merge or answer the new one.
+ */
+let qJumped = false;
 /** A key's letter on its button; hidden on touch screens, where there is no keyboard. */
 const keyHint = (k: string) => ` <kbd class="qkey" aria-hidden="true">${k}</kbd>`;
 
@@ -950,7 +959,7 @@ function queueCard(q: QueueItem): string {
       ? `<div class="qbody prose${s.more ? " open" : ""}">${md(q.body)}</div><button type="button" class="qmore" data-qa="more" ${k("more")}>${s.more ? "Less" : "Read the case"}</button>`
       : `<div class="qbody prose open">${md(q.body)}</div>`) : ""}
     ${form || `<div class="qbtns">
-      ${ready ? `<button type="button" class="go" data-qa="merge" data-sha="${esc(q.readySha!)}" ${k(mergeKey(q))}${merging ? " disabled" : ""}>${merging ? "Merging…" : `Merge${keyHint("G")}`}</button>`
+      ${ready ? `<button type="button" class="go" data-qa="merge" data-sha="${esc(q.readySha!)}" data-into="${esc(q.readyInto ?? "")}" ${k(mergeKey(q))}${merging ? " disabled" : ""}>${merging ? "Merging…" : `Merge${keyHint("G")}`}</button>`
         : picksModel(q) ? goPicker(q, s, k) : `<button type="button" class="go" data-qa="go" ${k("go")}${s.busy ? " disabled" : ""}>${s.busy ? "Sending…" : `Go${keyHint("G")}`}</button>`}
       ${ready && q.status !== "open" ? "" : `<button type="button" data-qa="no" ${k("no")}${merging ? " disabled" : ""}>Not now${keyHint("N")}</button>`}
       <button type="button" data-qa="redirect" ${k("redirect")}${merging ? " disabled" : ""}>Redirect${keyHint("R")}</button></div>
@@ -1104,7 +1113,7 @@ async function answer(id: string, ans: "go" | "no" | "redirect", note: string, m
 }
 
 /** Greg's press on Merge: the commit goes with it, so a card that changed under him refuses. */
-async function merge(q: QueueItem, sha: string) {
+async function merge(q: QueueItem, shown: { sha: string; into: string }) {
   const s = qState.get(q.id) ?? {};
   qState.set(q.id, { ...s, busy: true, error: undefined });
   renderNow();
@@ -1112,7 +1121,7 @@ async function merge(q: QueueItem, sha: string) {
     const res = await fetch(`/api/queue/${encodeURIComponent(q.id)}/merge`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sha }),
+      body: JSON.stringify(shown),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error ?? "Could not merge.");
@@ -1155,6 +1164,7 @@ stage.addEventListener("click", (e) => {
   const card = t.closest<HTMLElement>(".qcard");
   if (!qa || !card) return;
   const id = card.dataset.q!;
+  qJumped = false;
   qCurrent = id; // the card you click is the one the keys act on next
   const s = qState.get(id) ?? {};
   const act = qa.dataset.qa;
@@ -1162,7 +1172,7 @@ stage.addEventListener("click", (e) => {
   if (act === "merge") {
     const q = snap?.queue.find((x) => x.id === id);
     const seen = q ? mergeShown.get(`${q.id}:${mergeKey(q)}`) : undefined;
-    if (q && seen !== undefined && Date.now() - seen >= MERGE_SETTLE_MS) void merge(q, qa.dataset.sha!);
+    if (q && seen !== undefined && Date.now() - seen >= MERGE_SETTLE_MS) void merge(q, { sha: qa.dataset.sha!, into: qa.dataset.into! });
   } else if (act === "go") {
     const q = snap?.queue.find((x) => x.id === id);
     void answer(id, "go", "", q && picksModel(q) ? goModel(q) : undefined);
@@ -1206,6 +1216,7 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   if ("move" in intent) {
     qCurrent = stepCard(ids, qCurrent, intent.move);
+    qJumped = false;
     const el = cards.querySelector<HTMLElement>(`.qcard[data-q="${CSS.escape(qCurrent!)}"]`);
     // Focus inside the queue also holds new items back (D26), so the card stays put while Greg reads it.
     el?.focus({ preventScroll: true });
@@ -1215,7 +1226,14 @@ document.addEventListener("keydown", (e) => {
   }
   qCurrent = stepCard(ids, qCurrent, 0);
   renderNow();
+  const jumped = qJumped;
+  qJumped = false;
   const card = cards.querySelector<HTMLElement>(`.qcard[data-q="${CSS.escape(qCurrent!)}"]`);
+  if (jumped) {
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    return;
+  }
   (card?.querySelector<HTMLElement>(`[data-keep="${CSS.escape(`${qCurrent}:${intent.focus}`)}"]`) ?? (intent.focus === "go" ? card?.querySelector<HTMLElement>('[data-qa="merge"]') : null))?.focus();
 });
 document.addEventListener("keydown", (e) => {

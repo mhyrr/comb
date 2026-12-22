@@ -10,7 +10,7 @@
  *   GET  /api/tickets, /api/ticket?project&id
  *   GET  /api/memory?project    parsed entries; the page filters them itself
  *   POST /api/queue/:id/answer  { answer: go | no | redirect, note, model? } back to the asking agent
- *   POST /api/queue/:id/merge   { sha } Greg's press on Merge: merges that commit of the card's PR (src/merge.ts)
+ *   POST /api/queue/:id/merge   { sha, into } Greg's press on Merge: merges that commit of the card's PR into that branch (src/merge.ts)
  *   POST /api/tickets/start     { project, id } handed to Maya to route
  *   POST /api/upload            an image body; saved to ~/.comb/inbox/, path returned
  *   POST /api/agent/:name/terminal  a terminal tab in the agent's directory running `hive attach <name>`
@@ -444,16 +444,19 @@ export function startPage(opts: PageOpts = {}) {
       },
       "/api/queue/:id/merge": {
         POST: (req) => api(req, async () => {
-          const body = (await req.json().catch(() => null)) as { sha?: unknown } | null;
-          if (typeof body?.sha !== "string") return json({ error: "Say which commit to merge." }, 400);
+          const body = (await req.json().catch(() => null)) as { sha?: unknown; into?: unknown } | null;
+          if (typeof body?.sha !== "string" || typeof body.into !== "string") return json({ error: "Say which commit to merge, and into which branch." }, 400);
           try {
             const before = await readItem(req.params.id, home);
-            const r = await pressMerge(req.params.id, body.sha, { home, gh: opts.ghBin !== undefined ? opts.ghBin : findGhBin(), run });
+            const r = await pressMerge(req.params.id, { sha: body.sha, into: body.into }, { home, gh: opts.ghBin !== undefined ? opts.ghBin : findGhBin(), run });
             void refresh().catch(() => {});
             // His press answered a card he had not answered: the filer still has its own next step to take.
             if (before.status === "open" && r.outcome === "merged") {
               const message = `Greg merged ${before.result} from your ${before.kind} "${before.title}" (queue item ${before.id}). That is a go: ${before.action}`;
-              void sendToAgent({ name: before.from, message, fromPage: true, home, claudeBin: claude, run }).catch((err) => console.error(`comb page: could not tell ${before.from} about the merge:`, err));
+              const tell = (name: string, m: string) => sendToAgent({ name, message: m, fromPage: true, home, claudeBin: claude, run });
+              void tell(before.from, message)
+                .catch((err) => tell("maya", `${before.from} could not be woken (${(err as Error).message}). Act on this for it, or wake it later: ${message}`))
+                .catch((err) => console.error(`comb page: could not tell ${before.from} or maya about the merge:`, err));
             }
             void follow?.(); // Maya hears now, not within the hour
             return json({ outcome: r.outcome, notice: r.notice });
