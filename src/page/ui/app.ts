@@ -10,6 +10,7 @@ import type { Activity, AgentNode, Now, SessionNode, Snapshot } from "../state";
 import { esc, md as markdown, unlink } from "./md";
 import { admit, holdingPlace, patchList, setHtml } from "./patch";
 import { cardLead, isTyping, keyIntent, mergeLead, pullUrl, splitQueue, stageOf, stepCard } from "./cards";
+import { NO_REASONS, type NoReason } from "../../notnow";
 import { isReady, waitingSince } from "../../ready";
 import { treeOrder } from "./tree";
 import { pullsState, refreshPulls } from "./pulls";
@@ -704,8 +705,8 @@ function noHiveView(title: string): string {
 type Report = { agent: string; file: string; title: string; summary: string };
 let reportsCache: { at: number; list: Report[] } | null = null;
 let ticketsAt = 0;
-/** Per queue item: an open note form, what was typed, a send in flight, and the model menu and pick. */
-type QState = { mode?: "no" | "redirect"; text?: string; busy?: boolean; error?: string; more?: boolean; menu?: boolean; model?: string };
+/** Per queue item: an open note form, what was typed, the tapped reason, a send in flight, and the model menu and pick. */
+type QState = { mode?: "no" | "redirect"; text?: string; why?: NoReason; busy?: boolean; error?: string; more?: boolean; menu?: boolean; model?: string };
 const qState = new Map<string, QState>();
 /** What happened to the last answer when its agent could not be woken (TK-009). Kept until the next answer. */
 let qNotice: string | null = null;
@@ -934,8 +935,13 @@ function queueCard(q: QueueItem): string {
   const s = qState.get(q.id) ?? {};
   const k = (part: string) => `data-keep="${esc(`${q.id}:${part}`)}"`;
   const where = [q.project, q.ticket].filter(Boolean).join(" ");
+  const reasons = s.mode === "no"
+    ? `<div class="qwhy" role="group" aria-label="Why, optional">${(Object.keys(NO_REASONS) as NoReason[]).map((w) =>
+        `<button type="button" data-qa="why" data-why="${w}" aria-pressed="${s.why === w}" title="${esc(NO_REASONS[w].hint)}" ${k(`why-${w}`)}${s.busy ? " disabled" : ""}>${esc(NO_REASONS[w].label)}</button>`).join("")}</div>`
+    : "";
   const form = s.mode
     ? `<form class="qnote" data-q="${esc(q.id)}" data-mode="${s.mode}">
+        ${reasons}
         <textarea rows="2" ${k("note")} placeholder="${s.mode === "redirect" ? "What should it do instead?" : "Why not, if it helps it learn (optional)"}">${esc(s.text ?? "")}</textarea>
         <div><button type="submit" class="primary" ${k("send")}${s.busy ? " disabled" : ""}>${s.mode === "redirect" ? "Send redirect" : "Say not now"}</button><button type="button" data-qa="cancel" ${k("cancel")}>Cancel</button></div></form>`
     : "";
@@ -1084,7 +1090,7 @@ async function fillReports() {
     `<a class="report-card" href="#/agent/${encodeURIComponent(r.agent)}/reports"><span class="rc-head"><b>${esc(r.title)}</b></span>${r.summary ? `<span class="rc-sum">${esc(r.summary)}</span>` : ""}<span class="rc-meta">${esc(who(r.agent))}, ${esc(r.file.slice(0, 10))}</span></a>`).join("")}` : "");
 }
 
-async function answer(id: string, ans: "go" | "no" | "redirect", note: string, model?: string) {
+async function answer(id: string, ans: "go" | "no" | "redirect", note: string, model?: string, why?: NoReason) {
   const s = qState.get(id) ?? {};
   qState.set(id, { ...s, busy: true, menu: false, error: undefined });
   renderNow();
@@ -1092,7 +1098,7 @@ async function answer(id: string, ans: "go" | "no" | "redirect", note: string, m
     const res = await fetch(`/api/queue/${encodeURIComponent(id)}/answer`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ answer: ans, note, ...(model ? { model } : {}) }),
+      body: JSON.stringify({ answer: ans, note, ...(model ? { model } : {}), ...(why ? { why } : {}) }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error ?? "Could not send the answer.");
@@ -1181,6 +1187,11 @@ stage.addEventListener("click", (e) => {
     // The card was re-rendered, so find its new textarea.
     $("q-cards").querySelector<HTMLElement>(`[data-key="${CSS.escape(id)}"] textarea`)?.focus();
   }
+  else if (act === "why") {
+    const why = qa.dataset.why as NoReason;
+    qState.set(id, { ...s, why: s.why === why ? undefined : why }); // a second tap takes it back
+    renderNow();
+  }
   else if (act === "cancel") { qState.set(id, { ...s, mode: undefined, error: undefined }); renderNow(); }
   else if (act === "more") { qState.set(id, { ...s, more: !s.more }); renderNow(); }
 });
@@ -1244,7 +1255,7 @@ stage.addEventListener("submit", (e) => {
     renderNow();
     return;
   }
-  void answer(id, mode, text);
+  void answer(id, mode, text, undefined, mode === "no" ? qState.get(id)?.why : undefined);
 });
 
 // --- Entity: an agent or a session

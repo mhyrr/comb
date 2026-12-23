@@ -12,6 +12,7 @@ import { join } from "node:path";
 
 import { UsageError } from "./errors";
 import { isModel, MODELS, picksModel } from "./models";
+import { isNoReason, reasonOf, type NoReason } from "./notnow";
 import { isReady } from "./ready";
 import type { MemoryWriter } from "./hive";
 import { getCombPaths } from "./paths";
@@ -52,6 +53,8 @@ export type QueueItem = {
   answered: string | null;
   /** Greg's reason or redirection, if he gave one. */
   note: string | null;
+  /** The reason he tapped on a Not now, if he tapped one (D38). */
+  noWhy: NoReason | null;
   /**
    * The model for the work go starts (D25): the filer's pick while open,
    * Greg's pick once he says go. Null means config.json's defaultModel.
@@ -110,7 +113,7 @@ export type QueueItem = {
   body: string;
 };
 
-const FIELDS = ["id", "kind", "from", "title", "action", "changes", "onNo", "onRedirect", "project", "ticket", "model", "modelWhy", "status", "created", "answered", "note", "hiveSync", "withdrawn", "withdrawnBy", "withdrawnWhy",
+const FIELDS = ["id", "kind", "from", "title", "action", "changes", "onNo", "onRedirect", "project", "ticket", "model", "modelWhy", "status", "created", "answered", "note", "noWhy", "hiveSync", "withdrawn", "withdrawnBy", "withdrawnWhy",
   "result", "resultBy", "landed", "verified", "dropped", "claim", "check", "due", "outcome", "ready", "readySha", "readyInto", "deploys", "pressed", "mergeError", "moved", "told"] as const;
 export { picksModel };
 
@@ -155,6 +158,7 @@ export function parseItem(text: string): QueueItem {
     created: f.created ?? "",
     answered: orNull(f.answered),
     note: orNull(f.note),
+    noWhy: isNoReason(f.noWhy) ? f.noWhy : null,
     hiveSync: orNull(f.hiveSync),
     withdrawn: orNull(f.withdrawn),
     withdrawnBy: orNull(f.withdrawnBy),
@@ -259,6 +263,7 @@ export async function addItem(n: NewItem, home?: string, now = new Date()): Prom
     created: now.toISOString(),
     answered: null,
     note: null,
+    noWhy: null,
     hiveSync: null,
     withdrawn: null,
     withdrawnBy: null,
@@ -495,7 +500,8 @@ export function answerMessage(item: QueueItem, answer: Answer, note: string | nu
     return `Greg approved ${ref}. Go${model ? ` (model: ${model})` : ""}: ${item.action}${run}${note ? `\n\nHis note: ${note}` : ""}${followUp(item)}`;
   }
   if (answer === "no") {
-    return `Greg said not now to ${ref}. Do not do it.${note ? `\n\nHis reason: ${note}` : ""}`;
+    const reason = reasonOf({ noWhy: item.noWhy, note });
+    return `Greg said not now to ${ref}. Do not do it.${reason ? `\n\nHis reason: ${reason}` : ""}`;
   }
   return `Greg redirected ${ref}. Do this instead: ${note}${followUp(item)}`;
 }
@@ -527,7 +533,7 @@ export type SyncResult = { ok: true; project: string } | { ok: false; error: str
  */
 export async function recordAnswer(
   id: string, answer: Answer, note: string | null, home?: string, now = new Date(), model: string | null = null,
-  hive: PrecedentSink | null = null,
+  hive: PrecedentSink | null = null, noWhy: NoReason | null = null,
 ): Promise<QueueItem> {
   const paths = getCombPaths(home);
   let proposedModel: string | null = null;
@@ -549,6 +555,7 @@ export async function recordAnswer(
     if (answer !== "go") clearReady(q);
     if (answer === "redirect") q.verified = null; // a check of the old work says nothing about the new
     q.note = note?.trim() || null;
+    q.noWhy = answer === "no" ? noWhy : null;
     if (answer === "go" && model) q.model = model;
   }, home);
   await mkdir(paths.precedentsDir, { recursive: true });
@@ -561,7 +568,7 @@ export async function recordAnswer(
     ...(answer === "go" && model
       ? [`- Model: ${model}${proposedModel && proposedModel !== model ? ` (${item.from} proposed ${proposedModel})` : ""}`]
       : []),
-    item.note ? `- Why: ${item.note}` : "- Why: (no reason given)",
+    `- Why: ${reasonOf(item) ?? "(no reason given)"}`,
     `- When: ${item.answered}`,
     "",
   ].join("\n");
@@ -598,7 +605,7 @@ export function precedentEntry(item: QueueItem): string {
   const day = localDay(item.answered);
   const said = answer === "go" && item.model && picksModel(item) ? `go (model: ${item.model})` : answerWord(answer);
   const head = `Greg ${verb} ${item.from}'s ${item.kind} "${safe(item.title)}"${where ? ` (${where})` : ""} on ${day}: ${said}.`;
-  const reason = item.note ? safe(item.note) : "";
+  const reason = safe(reasonOf(item) ?? "");
   const tail = answer === "redirect" ? ` Do this instead: ${reason}` : reason ? ` Reason: ${reason}` : " No reason given.";
   const proposed = ` Proposed: ${safe(item.action)}`;
   // The decision and the reason stay whole; the proposed action gives way first.

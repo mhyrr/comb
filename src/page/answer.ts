@@ -25,7 +25,7 @@ export async function answerItem(
   item: QueueItem, answer: Answer, note: string | null, model: string | null, deps: AnswerDeps,
 ): Promise<AnswerResult> {
   const done = await deps.record();
-  const message = answerMessage(item, answer, note, model);
+  const message = answerMessage({ ...item, noWhy: done.noWhy }, answer, note, model);
   try {
     const sent = await deps.send(item.from, message);
     // sendToAgent already gave it to the filer's parent, with why (TK-011).
