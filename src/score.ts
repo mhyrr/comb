@@ -187,7 +187,7 @@ export function scoreLand(v: Verdict, s: Shadow, q: QueueItem): LandScore {
 type Count = Record<string, number>;
 export type Score = {
   from: string; to: string;
-  cards: { id: string; title: string; would: string; what: string; gregIn: boolean | null; maya: StartScore; rule: StartScore | null }[];
+  cards: { id: string; title: string; would: string; what: string; gregIn: boolean | null; direction: string | null; maya: StartScore; rule: StartScore | null }[];
   lands: { id: string; title: string; commit: string; score: LandScore | "held"; software: string }[];
   /** Cards with a record Greg may not see yet: an open card's, or a "do not land" on work that has not ended. Only their number is shown. */
   hidden: number;
@@ -215,7 +215,7 @@ export async function score(o: { home?: string; from: string; to: string }): Pro
         const maya = scoreStart(s.filing.would, q, plain, s);
         // The fixed rule: act on any fix or check in a project Greg is not in.
         const rule = s.gregIn ? scoreStart(s.filing.what !== "other" && !s.gregIn.in ? "act" : "ask", q, plain, s) : null;
-        out.cards.push({ id: q.id, title: q.title, would: s.filing.would, what: s.filing.what, gregIn: s.gregIn?.in ?? null, maya, rule });
+        out.cards.push({ id: q.id, title: q.title, would: s.filing.would, what: s.filing.what, gregIn: s.gregIn?.in ?? null, direction: s.filing.direction ?? null, maya, rule });
         add(out.maya, maya);
         add(out.rule, rule ?? "no facts yet");
       }
@@ -254,7 +254,7 @@ export function formatScore(s: Score): string {
     "",
     `${s.hidden} open card${s.hidden === 1 ? " has a record" : "s have records"}, hidden until you decide. ${s.missing} proposal${s.missing === 1 ? "" : "s"} had none.`,
     ...(s.unreadable.length ? [`Cannot read the record of: ${s.unreadable.join(", ")}.`] : []),
-    ...(s.cards.length ? ["", "Cards", ...s.cards.map((c) => `  ${c.maya.padEnd(17)} would ${c.would}, ${c.what}, Greg ${c.gregIn === null ? "unknown" : c.gregIn ? "in" : "not in"}: ${c.title}`)] : []),
+    ...(s.cards.length ? ["", "Cards", ...s.cards.map((c) => `  ${c.maya.padEnd(17)} would ${c.would}, ${c.what}, Greg ${c.gregIn === null ? "unknown" : c.gregIn ? "in" : "not in"}: ${c.title}${c.direction ? `\n${" ".repeat(20)}from: ${c.direction}` : ""}`)] : []),
     ...(s.lands.length ? ["", "Checked commits", ...s.lands.map((l) => `  ${l.score.padEnd(17)} ${l.commit.slice(0, 7)} ${l.title} (software checks: ${l.software})`)] : []),
   ].join("\n");
 }

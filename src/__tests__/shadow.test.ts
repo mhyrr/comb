@@ -32,9 +32,10 @@ beforeEach(async () => { home = await mkdtemp(join(tmpdir(), "comb-shadow-")); }
 afterEach(async () => { await rm(home, { recursive: true, force: true }); });
 
 const REASON = "marker-reason-7f3a";
+const SAID = `said 2026-12-26: "the shop comes first" ${REASON}`;
 let n = 0;
 async function card(would: "act" | "ask" | null, what = "fix", extra: object = {}) {
-  const shadow = would ? { would, what, wouldWhy: REASON } : {};
+  const shadow = would ? { would, what, wouldWhy: REASON, ...(would === "act" ? { wouldFrom: SAID } : {}) } : {};
   return (await addItem({ kind: "proposal", from: "maya", title: `Card ${++n}`, action: "Start it.", changes: "x", project: "shop", ...shadow, ...extra }, home, T0)).id;
 }
 const go = (id: string, note: string | null = null) => recordAnswer(id, "go", note, home, later(1));
@@ -64,8 +65,8 @@ test("nothing the page serves for an open card, or its folder, carries the recor
     for (const path of [`/api/queue/${id}`, `/api/queue/${id}/shadow.json`]) expect(await (await fetch(page.url + path)).text()).not.toContain(REASON);
   } finally { await page.stop(); }
   // The live feed names a queue call by its card, whatever order the model gave its fields in.
-  expect(toolDetail("mcp__comb__queue_add", { would_why: REASON, would: "act", title: "Fix it" })).toBe("Fix it");
-  expect(toolDetail("mcp__comb__queue_update", { would: "act", would_why: REASON, id: "x-1" })).toBe("x-1");
+  expect(toolDetail("mcp__comb__queue_add", { would_why: REASON, would_from: SAID, would: "act", title: "Fix it" })).toBe("Fix it");
+  expect(toolDetail("mcp__comb__queue_update", { would: "act", would_from: SAID, would_why: REASON, id: "x-1" })).toBe("x-1");
 });
 
 test("a record is whole, written once, and closed by an answer", async () => {
@@ -76,7 +77,7 @@ test("a record is whole, written once, and closed by an answer", async () => {
   const id = await card(null);
   const rec = { would: "ask", what: "other", would_why: "It is strategy." };
   await updateItem(id, rec, "maya", home, T0);
-  await expect(updateItem(id, { ...rec, would: "act" }, "maya", home, T0)).rejects.toThrow("already has");
+  await expect(updateItem(id, { ...rec, would: "act", would_from: SAID }, "maya", home, T0)).rejects.toThrow("already has");
   expect(readShadow(id, home)!.filing!.would).toBe("ask");
 
   for (const close of [(i: string) => go(i), (i: string) => withdrawItem(i, "stale", "maya", home, later(1))]) {
@@ -85,6 +86,35 @@ test("a record is whole, written once, and closed by an answer", async () => {
     await expect(updateItem(late, rec, "maya", home, later(2))).rejects.toThrow("record is closed");
     expect(readShadow(late, home)?.filing).toBeUndefined();
   }
+});
+
+test("would act needs something Greg lately said, approved or built; a ticket is not enough", async () => {
+  const act = (wouldFrom?: string) => card("act", "fix", { wouldFrom });
+  for (const bad of [undefined, "", "he wants it", "said: go on", "said 2026-12-26:", "said 2026-13-40: go on", "built 2026-12-26: TK-51", "built 2026-12-26: shop TK-51."]) {
+    await expect(act(bad)).rejects.toThrow("A ticket alone does not count");
+  }
+  await expect(act("said 2026-12-12: go on")).rejects.toThrow("not in the last 14 days");
+  await expect(act("said 2026-12-29: go on")).rejects.toThrow("not in the last 14 days");
+  await expect(card("ask", "fix", { wouldFrom: SAID })).rejects.toThrow("only with would act");
+  expect(existsSync(join(home, "queue"))).toBe(false); // a bad record files nothing
+
+  const said = await act('said 2026-12-14: "finish the shop"');
+  expect(readShadow(said, home)!.filing!.direction).toBe('said 2026-12-14: "finish the shop"');
+  await act("built 2026-12-26: o/shop#6, for TK-51");
+
+  // "approved" is checked: the card must exist, hold a go, and have been answered that day.
+  const yes = await card(null), no = await card(null), open = await card(null);
+  await go(yes);
+  await recordAnswer(no, "no", null, home, later(1));
+  for (const bad of [`2026-12-27: ${no}`, `2026-12-27: ${open}`, `2026-12-26: ${yes}`, "2026-12-27: no-such-card", "2026-12-27: ../../etc"]) {
+    await expect(act(`approved ${bad}`)).rejects.toThrow("is not a queue item Greg said go to on that day");
+  }
+  const id = await act(`approved 2026-12-27: ${yes}, its second half`);
+  await updateItem(open, { would: "act", what: "fix", would_why: "x", would_from: `approved 2026-12-27: ${yes}` }, "maya", home, T0);
+  await go(id);
+  const text = formatScore(await score({ home, ...WINDOW }));
+  expect(text).toContain(`from: approved 2026-12-27: ${yes}, its second half`);
+  expect(text).not.toContain("finish the shop"); // that card is still open
 });
 
 test("starting work is scored as the design says", async () => {
@@ -350,7 +380,7 @@ test("a press closes the record too, and a hold lets the silent notice come agai
   let release = () => {};
   const slow = pressMerge(id, { sha: A, into: "main" }, { home, gh: "gh", now: later(5), run: async (a, o) => { await new Promise<void>((r) => { release = r; }); return run(a, o); } });
   while (!(await readItem(id, home)).pressed) await Bun.sleep(1);
-  await expect(updateItem(id, { would: "act", what: "fix", would_why: "late" }, "maya", home, later(5))).rejects.toThrow("record is closed");
+  await expect(updateItem(id, { would: "act", what: "fix", would_why: "late", would_from: SAID }, "maya", home, later(5))).rejects.toThrow("record is closed");
   const t = setInterval(() => release(), 1);
   await slow; clearInterval(t);
 
@@ -358,7 +388,7 @@ test("a press closes the record too, and a hold lets the silent notice come agai
   Object.assign(pr, { state: "OPEN", mergeable: "CONFLICTING" });
   await updateItem(conflict, { ready: "Ran it.", commit: A, into: "main", deploys: "nothing" }, "checker", home, later(3));
   await pressMerge(conflict, { sha: A, into: "main" }, { home, gh: "gh", run, now: later(5) });
-  await expect(updateItem(conflict, { would: "act", what: "fix", would_why: "late" }, "maya", home, later(6))).rejects.toThrow("record is closed");
+  await expect(updateItem(conflict, { would: "act", what: "fix", would_why: "late", would_from: SAID }, "maya", home, later(6))).rejects.toThrow("record is closed");
 
   Object.assign(pr, { state: "OPEN" });
   const two = await card("act");

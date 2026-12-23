@@ -16,7 +16,7 @@ import { isNoReason, reasonOf, type NoReason } from "./notnow";
 import { isReady } from "./ready";
 import type { MemoryWriter } from "./hive";
 import { getCombPaths } from "./paths";
-import { checkFiling, isDay, localDay as shadowDay, noteShadow, recordFiling } from "./shadow";
+import { checkDirection, checkFiling, isDay, localDay as shadowDay, noteShadow, recordFiling } from "./shadow";
 
 export const KINDS = ["proposal", "decision", "review", "blocker"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -211,10 +211,11 @@ export type NewItem = {
   claim?: string | null;
   check?: string | null;
   due?: string | null;
-  /** The shadow record (D36): what the filer would do without Greg. All three or none. Never written to item.md. */
+  /** The shadow record (D36): what the filer would do without Greg. would, what and wouldWhy, or none; wouldFrom with act (D39). Never written to item.md. */
   would?: string | null;
   what?: string | null;
   wouldWhy?: string | null;
+  wouldFrom?: string | null;
 };
 
 /** The refusal a proposal without `changes` gets (D31): what to write, with one good example. */
@@ -239,7 +240,8 @@ export async function addItem(n: NewItem, home?: string, now = new Date()): Prom
   const bet = [n.claim, n.check, n.due].map((v) => (v ? oneLine(v) || null : null));
   if (bet.some(Boolean) && !bet.every(Boolean)) throw new UsageError("claim, check and due go together: what should be true, how to test it, and the day to test it.");
   if (bet[2] && !isDay(bet[2])) throw new UsageError("due must be a day, YYYY-MM-DD.");
-  const filing = checkFiling({ would: n.would, what: n.what, why: n.wouldWhy });
+  const filing = checkFiling({ would: n.would, what: n.what, why: n.wouldWhy, direction: n.wouldFrom }, now);
+  if (filing?.direction) await approvedCard(filing.direction, now, home);
   const result = n.result ? normalResult(n.result) : null;
   if (result) await oneCard(result, null, home);
   const { queueDir } = getCombPaths(home);
@@ -291,6 +293,17 @@ export async function addItem(n: NewItem, home?: string, now = new Date()): Prom
   if (filing) recordFiling(id, filing, n.from, home, now); // first, so the card is never there without it
   await writeFile(join(queueDir, id, "item.md"), serializeItem(item), "utf-8");
   return item;
+}
+
+/** An "approved" direction must name a card Greg said go to on that day (D39). The other two kinds are read by a person. */
+async function approvedCard(direction: string, now: Date, home?: string): Promise<void> {
+  const d = checkDirection(direction, now);
+  if (d.kind !== "approved") return;
+  const id = d.ref.split(/[\s,;:]/)[0]!;
+  const card = await readItem(id, home).catch(() => null);
+  if (card?.status !== "approved" || !d.text.startsWith(`approved ${localDay(card.answered)}:`)) {
+    throw new UsageError(`would_from says approved, but ${id} is not a queue item Greg said go to on that day. Name one that is, or quote him with said.`);
+  }
 }
 
 /** One piece of work has one card: refuses a PR that another live card already has. GitHub ignores case in names, so this does too. */
@@ -396,7 +409,7 @@ export async function patchItem(id: string, change: (q: QueueItem) => void, home
 /** News about the work clears what Maya was told about it. The card's own check is separate, and is told once. */
 export const newsClears = (told: string | null) => ((told ?? "").split(" ").includes("due") ? "due" : null);
 
-export type CardUpdate = { result?: string; ready?: string; verified?: string; dropped?: string; outcome?: string; commit?: string; into?: string; deploys?: string; hold?: string; would?: string; what?: string; would_why?: string };
+export type CardUpdate = { result?: string; ready?: string; verified?: string; dropped?: string; outcome?: string; commit?: string; into?: string; deploys?: string; hold?: string; would?: string; what?: string; would_why?: string; would_from?: string };
 
 const PRESSED = "Greg pressed Merge and it has not ended yet. Try again in a few minutes.";
 
@@ -420,7 +433,8 @@ export async function sendBack(id: string, note: string, home?: string, now = ne
 export async function updateItem(id: string, u: CardUpdate, by: string, home?: string, now = new Date()): Promise<QueueItem> {
   const given = (["result", "ready", "hold", "verified", "dropped", "outcome", "would"] as const).filter((k) => u[k] !== undefined);
   if (given.length !== 1) throw new UsageError("Give exactly one of result, ready, hold, verified, dropped, outcome or would.");
-  const filing = checkFiling({ would: u.would, what: u.what, why: u.would_why });
+  const filing = checkFiling({ would: u.would, what: u.what, why: u.would_why, direction: u.would_from }, now);
+  if (filing?.direction) await approvedCard(filing.direction, now, home);
   if (filing) return patchItem(id, (q) => {
     if (q.status !== "open" || q.pressed || q.mergeError) throw new UsageError("Greg already answered this card, or it was withdrawn, so its record is closed.");
     recordFiling(id, filing, oneLine(by) || "unknown", home, now);
