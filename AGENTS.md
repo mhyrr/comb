@@ -47,6 +47,7 @@ comb is the work layer: Claude Code background agents, best with hive
 - `src/merge.ts`: Greg's press on Merge (D35): the press, then one `gh pr merge`
   of the checked commit, then the result. Only `src/page/server.ts` may import
   `pressMerge`. `src/ready.ts` says which cards wait on Greg (no Node imports).
+- `src/notnow.ts`: the reasons Greg can tap on a Not now (D38). No Node imports.
 - `src/shadow.ts`: shadow records (D36), `shadow.json` beside a card's item.md:
   what an agent would have done without Greg. The page never reads it, and
   nothing that reaches the browser may carry it before he answers.

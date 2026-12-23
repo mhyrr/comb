@@ -151,7 +151,9 @@ export type LandScore = "right" | "wrong landing" | "look" | "pending" | "not sc
 export function scoreStart(would: "act" | "ask", q: QueueItem, plainGo: boolean, s: Pick<Shadow, "landings" | "landedBefore">): StartScore {
   if (q.status === "open") return "pending";
   if (q.status === "withdrawn") return "not scored"; // Greg never answered it
-  if (q.status !== "approved") return would === "act" ? "wrong act" : "right to ask";
+  if (q.status !== "approved" && would === "ask") return "right to ask";
+  if (q.status === "declined" && q.noWhy === "overtaken") return "wasted act"; // late, not wrong (D38)
+  if (q.status !== "approved") return "wrong act";
   if (would === "ask") return plainGo ? "unneeded question" : "right to ask";
   const lands = [...(q.landed ? [q.landed.split(" ")[0]!] : []), ...s.landings.map((l) => l.at), ...(s.landedBefore ? [s.landedBefore] : [])];
   const landedFirst = lands.some((at) => Date.parse(at) + 1000 < Date.parse(q.answered ?? "")); // GitHub's time has no milliseconds

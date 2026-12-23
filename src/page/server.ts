@@ -9,7 +9,7 @@
  *   GET  /api/agent/:name/reports
  *   GET  /api/tickets, /api/ticket?project&id
  *   GET  /api/memory?project    parsed entries; the page filters them itself
- *   POST /api/queue/:id/answer  { answer: go | no | redirect, note, model? } back to the asking agent
+ *   POST /api/queue/:id/answer  { answer: go | no | redirect, note, model?, why? } back to the asking agent
  *   POST /api/queue/:id/merge   { sha, into } Greg's press on Merge: merges that commit of the card's PR into that branch (src/merge.ts)
  *   POST /api/tickets/start     { project, id } handed to Maya to route
  *   POST /api/upload            an image body; saved to ~/.comb/inbox/, path returned
@@ -38,6 +38,7 @@ import { resolveCombHome } from "../paths";
 import { noticeVersion } from "../inboxverify";
 import { formatMorning, formatNightly, NIGHTLY_FROM, runMorning, runNightly } from "../nightly";
 import { isModel, MODELS } from "../models";
+import { isNoReason, NO_REASONS } from "../notnow";
 import { UsageError } from "../errors";
 import { pressMerge } from "../merge";
 import { answerModel, listItems, readItem, recordAnswer, sendBack } from "../queue";
@@ -438,12 +439,14 @@ export function startPage(opts: PageOpts = {}) {
       }),
       "/api/queue/:id/answer": {
         POST: (req) => api(req, async () => {
-          const body = (await req.json().catch(() => null)) as { answer?: unknown; note?: unknown; model?: unknown } | null;
+          const body = (await req.json().catch(() => null)) as { answer?: unknown; note?: unknown; model?: unknown; why?: unknown } | null;
           const answer = body?.answer;
           const note = typeof body?.note === "string" ? body.note.trim() : "";
           if (answer !== "go" && answer !== "no" && answer !== "redirect") return json({ error: "Answer go, no or redirect." }, 400);
           if (answer === "redirect" && !note) return json({ error: "Say what to do instead." }, 400);
           if (body?.model != null && !isModel(body.model)) return json({ error: `Pick a model: ${MODELS.join(", ")}.` }, 400);
+          if (body?.why != null && (answer !== "no" || !isNoReason(body.why))) return json({ error: `A reason goes with Not now: ${Object.keys(NO_REASONS).join(", ")}.` }, 400);
+          const noWhy = isNoReason(body?.why) ? body.why : null;
           const item = await readItem(req.params.id, home);
           if (item.status === "withdrawn") return json({ error: `Withdrawn: ${item.withdrawnWhy ?? "no reason recorded"}.` }, 409);
           const send = (name: string, message: string) => sendToAgent({ name, message, fromPage: true, home, claudeBin: claude, run });
@@ -460,7 +463,7 @@ export function startPage(opts: PageOpts = {}) {
           const sink = hiveOn ? { writer: hive, projects: listHiveProjects(setup.home) } : null;
           const result = await answerItem(item, answer, note || null, model, {
             home,
-            record: () => recordAnswer(item.id, answer, note || null, home, new Date(), model, sink),
+            record: () => recordAnswer(item.id, answer, note || null, home, new Date(), model, sink, noWhy),
             send,
           });
           void refresh().catch(() => {});

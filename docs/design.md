@@ -437,7 +437,7 @@ that fills with honey while it works; that is the page's one ambient motion.
   `~/.comb/queue/<date>-<slug>/item.md`: `key: value` lines between `---`
   fences, then the case. The core contract tells every agent to file asks
   this way instead of burying them in a reply.
-- **Greg answers with Go, Not now (optional reason) or Redirect (required
+- **Greg answers with Go, Not now (optional reason, typed or tapped: D38) or Redirect (required
   instruction).** The page delivers the answer to the asking agent first and
   marks the item only after delivery, so an undelivered answer stays open.
   Each answer writes `precedents/<item-id>.md` with his reason, and with
@@ -1052,6 +1052,17 @@ and a briefing. Now comb files them as queue items from Maya (D23).
   - Nothing acts on the table yet. The first grant waits for the shadow weeks
     and Greg's yes. The controls stop mistakes, not a hostile process: every
     agent runs as his user and could edit the file.
+- **D38. Why Greg said Not now, in one optional tap** (2026-12-22). Many of
+  his Not nows mean the card was late, not that the work was wrong, and the
+  score could not tell the two apart. The Not now form offers three reasons:
+  Overtaken (done, in hand or out of date), Not my direction, and Bad idea.
+  - The tap is stored as `noWhy` in item.md. The agent's message, the
+    precedent and hive memory carry it in front of anything he typed.
+  - It is his to give. No agent tool sets it, and nothing guesses it from a note.
+  - `comb score` counts "would act" on an overtaken card as a wasted act, as it
+    does a Go on work that was already done. The other two, and a blank, stay
+    wrong acts. The bar does not move, and neither does the score for landing
+    a checked PR.
 
 ## 11. Open questions
 
