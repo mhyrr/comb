@@ -1063,6 +1063,19 @@ and a briefing. Now comb files them as queue items from Maya (D23).
     does a Go on work that was already done. The other two, and a blank, stay
     wrong acts. The bar does not move, and neither does the score for landing
     a checked PR.
+- **D39. "Would act" must point at Greg's direction** (2026-12-22). The
+  question behind the shadow weeks is whether an agent can tell when the
+  direction is obvious. A ticket is weak evidence: it holds what he wanted
+  when it was written.
+  - With `would act`, an agent also gives `would_from`: something Greg said,
+    approved or built in the last 14 days that the work finishes or protects,
+    with the day. With nothing to point to, it records `would ask`.
+  - Code checks the shape and the day, refuses a bare ticket, and checks that
+    an "approved" one names a card Greg said go to that day. It cannot tell whether a
+    quote is real or fits. `comb score` prints the pointer under each
+    answered card, so a person can.
+  - It changes no score. It does lower the number of `would act` records, so
+    two weeks may not give the 8 the bar needs. Then the time is extended.
 
 ## 11. Open questions
 

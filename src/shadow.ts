@@ -19,7 +19,7 @@ export type What = (typeof WHATS)[number];
 
 export type Shadow = {
   /** `day` is the local day it was written, so a score does not depend on the time zone it is run in. */
-  filing?: { at: string; day: string; by: string; would: "act" | "ask"; what: What; why: string };
+  filing?: { at: string; day: string; by: string; would: "act" | "ask"; what: What; why: string; direction?: string };
   /** Whether Greg was working in the card's project in the 48 hours before it was filed (score.ts). */
   gregIn?: { in: boolean; minutes: number; commits: number };
   verdicts: { at: string; day: string; by: string; pr: string; commit: string; would: "land" | "hold"; why: string }[];
@@ -71,16 +71,36 @@ export function noteShadow(id: string, change: (s: Shadow) => void, home?: strin
   }
 }
 
-export type Filing = { would: "act" | "ask"; what: What; why: string };
+/** `direction`: with act, what Greg lately said, approved or built that this serves (D39): "said 2026-12-22: …". */
+export type Filing = { would: "act" | "ask"; what: What; why: string; direction?: string };
+
+/** How far back a direction may reach. Older than that, it may be what he wanted then, which is what a ticket already says. */
+export const DIRECTION_DAYS = 14;
+const DIRECTION_HOW =
+  `With would act, give would_from: what Greg said, approved or built in the last ${DIRECTION_DAYS} days that this work finishes or protects, ` +
+  'as "said YYYY-MM-DD: <his words>", "approved YYYY-MM-DD: <queue item id>" or "built YYYY-MM-DD: <commit or PR>". ' +
+  "A ticket alone does not count. If you have nothing to point to, record ask.";
+
+/** Checks the shape and the day of a direction. Whether it truly points at this work is for a person to read. */
+export function checkDirection(v: string | null | undefined, now: Date): { kind: "said" | "approved" | "built"; ref: string; text: string } {
+  const text = (v ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+  const m = text.match(/^(said|approved|built) (\d{4}-\d{2}-\d{2}): (.+)$/);
+  if (!m || !isDay(m[2]!) || /^\W*([\w-]+ )?[A-Z]+-\d+\W*$/i.test(m[3]!)) throw new UsageError(DIRECTION_HOW);
+  const oldest = new Date(now);
+  oldest.setDate(oldest.getDate() - DIRECTION_DAYS);
+  if (m[2]! < localDay(oldest) || m[2]! > localDay(now)) throw new UsageError(`${m[2]} is not in the last ${DIRECTION_DAYS} days. ${DIRECTION_HOW}`);
+  return { kind: m[1] as "said" | "approved" | "built", ref: m[3]!, text };
+}
 
 /** Checks a filing record before its card is written, so a bad one files nothing. */
-export function checkFiling(f: { would?: string | null; what?: string | null; why?: string | null }): Filing | null {
-  if (!f.would && !f.what && !f.why) return null;
+export function checkFiling(f: { would?: string | null; what?: string | null; why?: string | null; direction?: string | null }, now: Date): Filing | null {
+  if (!f.would && !f.what && !f.why && !f.direction) return null;
   const why = (f.why ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
   if ((f.would !== "act" && f.would !== "ask") || !(WHATS as readonly string[]).includes(f.what ?? "") || !why) {
     throw new UsageError(`would, what and would_why go together: act or ask; ${WHATS.join(", ")}; and the reason in one line.`);
   }
-  return { would: f.would, what: f.what as What, why };
+  if (f.would === "ask" && f.direction) throw new UsageError("would_from goes only with would act.");
+  return { would: f.would, what: f.what as What, why, ...(f.would === "act" ? { direction: checkDirection(f.direction, now).text } : {}) };
 }
 
 export function recordFiling(id: string, f: Filing, by: string, home: string | undefined, now: Date): void {
