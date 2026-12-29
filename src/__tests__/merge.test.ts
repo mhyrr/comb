@@ -3,7 +3,7 @@
  * merges that commit or nothing (D35). A fake gh keeps the PR; no test calls
  * GitHub or wakes an agent.
  */
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,8 +58,10 @@ async function readyCard(extra: object = {}) {
   await updateItem(id, { result: "o/shop#6" }, "builder", home, T0);
   return updateItem(id, { ready: "Ran the page: no widget.", commit: SHA, into: "main", deploys: "nothing", ...extra }, "checker", home, later(1));
 }
+/** The page shows answers from the last day by the real clock, so this reads it on the day of the test's cards. */
 const waiting = async () => {
-  const s = await buildSnapshot({ home, live: [], claudeHome: home });
+  setSystemTime(later(10));
+  const s = await buildSnapshot({ home, live: [], claudeHome: home }).finally(() => setSystemTime());
   return { open: splitQueue(s.queue).open.map((q) => q.id), unfinished: s.unfinished.map((q) => q.id), answered: splitQueue(s.queue).answered.map((q) => q.id) };
 };
 
