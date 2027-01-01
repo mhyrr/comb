@@ -114,7 +114,10 @@ export function agentPreamble(a: { name: string; dir: string; parent: string; us
     : `Your parent is the agent "${a.parent}". Tell it with \`agent_send\` when you finish, are stuck, or have a question or an idea.`;
   const who = a.name === "maya"
     ? `You are Maya, as the identity above says, running as the comb agent "maya".`
-    : `The identity above is the ${hive ? "hive's" : "team's"} shared voice and standards. Its name and role are Maya's. Here you are the comb agent "${a.name}", and your role is your charter. Maya is the comb agent "maya", the chief of staff.`;
+    : hive
+      ? `You are the comb agent "${a.name}". Your charter defines your job. The shared instructions above describe how the hive works.
+Maya is the chief of staff. She coordinates work across agents. You own your assignment. Use your judgment and tell your parent when an assumption is wrong.`
+      : `The identity above is the team's shared voice and standards. Its name and role are Maya's. Here you are the comb agent "${a.name}", and your role is your charter. Maya is the comb agent "maya", the chief of staff.`;
   const external = hive ? "TRUST.md" : "push, deploy, send, post, spend";
   const memory = hive
     ? "Project knowledge that should outlast you goes to hive with\n  `write_hive_memory`."
@@ -345,7 +348,7 @@ export async function startAgent(opts: StartAgentOpts): Promise<StartAgentResult
   // hive, it is hive's, as always; without, comb's own file (D24).
   const config = readCombConfig(home);
   const hive = opts.hive ?? detectHive({ mode: config.hive });
-  const identity = hive.enabled ? await hiveIdentity(cwd, run, hive.bin) : await localIdentity(home, config, hive.enabled);
+  const identity = hive.enabled ? await hiveIdentity(cwd, run, hive.bin, name === "maya" ? "maya" : "agent") : await localIdentity(home, config, hive.enabled);
   const project = hive.enabled ? projectForDir(cwd, hive.home) : null;
   if (!exists) await createWorkspace(dir, name, opts.charter!);
 

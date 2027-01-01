@@ -78,12 +78,14 @@ export function detectHive(o: {
 }
 
 /** HIVE identity for a session in `cwd`: soul, the user, project memory, taste. */
-export async function hiveIdentity(cwd: string, run: Run = runProcess, bin: string = findHiveBin()): Promise<string> {
+export async function hiveIdentity(cwd: string, run: Run = runProcess, bin: string = findHiveBin(), role: "maya" | "agent" = "maya"): Promise<string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
   let res;
   try {
-    res = await run([bin, "identity", "emit"], { cwd, env });
+    const args = [bin, "identity", "emit"];
+    if (role === "agent") args.push("--role", "agent");
+    res = await run(args, { cwd, env });
   } catch (err) {
     throw new Error(`Could not run hive identity emit: ${err instanceof Error ? err.message : String(err)}. Is hive installed?`);
   }

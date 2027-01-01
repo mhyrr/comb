@@ -111,7 +111,7 @@ describe("comb agents", () => {
 
     const prompt = await readFile(join(dir, "system-prompt.md"), "utf-8");
     expect(prompt.startsWith(`IDENTITY for ${repo}`)).toBe(true);
-    expect(prompt).toContain('Here you are the comb agent "acme-api", and your role is your charter.');
+    expect(prompt).toContain('You are the comb agent "acme-api". Your charter defines your job.');
     expect(prompt).toContain("Decide and act when the step is reversible");
     expect(prompt).toContain("Your parent is Greg.");
 
@@ -659,7 +659,9 @@ describe("comb agents", () => {
     const ok = fakeClaude();
     await startAgent({ name: "hive", charter: "c", cwd: repo, home, claudeBin: "claude", run: ok.run, wait: noWait });
     const emit = ok.calls.find((c) => c.argv[1] === "identity")!;
-    expect(emit.argv).toEqual(["hive", "identity", "emit"]);
+    expect(emit.argv).toEqual(["hive", "identity", "emit", "--role", "agent"]);
+    await startAgent({ name: "maya", charter: "c", cwd: repo, home, claudeBin: "claude", run: ok.run, wait: noWait });
+    expect(ok.calls.filter(c => c.argv[1] === "identity")[1]!.argv).toEqual(["hive", "identity", "emit"]);
     expect(emit.cwd).toBe(repo);
 
     const broken = fakeClaude();
@@ -732,11 +734,12 @@ describe("claude adapter", () => {
 });
 
 describe("agentPreamble", () => {
-  test("maya keeps the hive identity's name; others are told the name is Maya's", () => {
+  test("Maya coordinates work and task agents own their charters", () => {
     const maya = agentPreamble({ name: "maya", dir: "/w", parent: "greg" });
     expect(maya).toContain('You are Maya, as the identity above says, running as the comb agent "maya".');
     const other = agentPreamble({ name: "acme-api", dir: "/w", parent: "maya" });
-    expect(other).toContain("Its name and role are Maya's.");
+    expect(other).toContain("Maya is the chief of staff.");
+    expect(other).not.toContain("You are Maya");
     expect(other).toContain('Your parent is the agent "maya".');
   });
 
@@ -749,7 +752,7 @@ describe("agentPreamble", () => {
 
   test("with hive (Greg's install), the hive lines are all there", () => {
     const p = agentPreamble({ name: "acme-api", dir: "/w", parent: "greg", user: { name: "Greg", Name: "Greg" }, hive: true });
-    expect(p).toContain("The identity above is the hive's shared voice and standards.");
+    expect(p).toContain("The shared instructions above describe how the hive works.");
     expect(p).toContain("(TRUST.md), cannot be undone, or sets direction Greg has not set");
     expect(p).toContain("Council needs Greg's yes.");
     expect(p).toContain("goes to hive with\n  `write_hive_memory`.");
